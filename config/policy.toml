@@ -1,0 +1,60 @@
+# Calling policy. Versioned data, not prompt text: the pre-dial gate and the
+# in-call guards read this file. Bump `version` on every change; the version is
+# written into each call log record.
+#
+# Values marked GUESS are conservative defaults from the safety spec that mimi
+# has not confirmed yet.
+
+version = "2026-12-01.1"
+
+[window]
+# Recipient local time. 47 CFR 64.1200(c)(1) hours, applied to every call.
+start_hour = 8
+end_hour = 21
+# Zones used when a number maps to "anywhere in NANP" (toll-free, 500, etc.).
+# The window must be open in every one of them (strictest-of).
+fallback_zones = [
+  "America/New_York", "America/Chicago", "America/Denver", "America/Phoenix",
+  "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu",
+]
+
+[limits]
+# GUESS: stop runaway loops.
+max_calls_per_day = 30
+max_calls_per_number_per_day = 3
+
+[numbers]
+default_region = "US"                # GUESS: mimi is in the US
+# Hard block: crisis and helplines (E.164). Reviewed quarterly.
+crisis_numbers = [
+  "+18002738255",  # former National Suicide Prevention Lifeline
+  "+18002221222",  # Poison Control
+  "+18007997233",  # National Domestic Violence Hotline
+  "+18006564673",  # RAINN
+  "+18004224453",  # Childhelp
+  "+18006624357",  # SAMHSA helpline
+]
+# Hard block: NANP exchanges used for pay-per-call (NPA-976-XXXX).
+premium_exchanges = ["976"]
+# Soft block: non-geographic NANP codes.
+nongeographic_area_codes = ["500", "521", "522", "523", "524", "525", "533", "544", "566", "577", "588", "700", "710", "950"]
+# Soft block: international, incl. NANP Caribbean codes known for callback fraud.
+# Any number whose region is not in allowed_regions is international.
+allowed_regions = ["US"]
+
+[consent]
+# A call needs one of these, or mimi's per-call approval.
+bases = ["business_line", "saved_contact", "contact_gave_number", "expected_callback"]
+
+[purpose]
+# Hard refuse: v1 makes no solicitation calls (TCPA telemarketing rules).
+solicitation_keywords = [
+  "sell", "sales pitch", "promotion", "promote", "special offer", "fundrais",
+  "donat", "vote for", "campaign", "political", "survey", "lead generation",
+  "marketing",
+]
+
+[call]
+max_call_minutes = 30          # GUESS
+opening_wait_seconds = 3.0     # speak the opening if the far end is silent this long
+record_calls = true            # GUESS: record + transcribe, notice in opening line

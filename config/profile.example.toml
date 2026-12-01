@@ -1,0 +1,33 @@
+# Owner profile. Copy to config/profile.toml and fill in.
+# Nothing secret goes here: API keys live in .env.
+
+[owner]
+full_name = "Mimi Example"        # spoken in the disclosure lines
+first_name = "Mimi"
+timezone = "America/Los_Angeles"  # GUESS until mimi confirms her state
+# Your own mobile number, after you verify it as a Twilio caller ID.
+mobile_number = "+14155550100"
+# Number read out in the closing line and voicemail. Usually your mobile.
+callback_number = "+14155550100"
+
+[caller_id]
+# Only numbers you own and have verified. Anything else is refused
+# (Truth in Caller ID Act). The first entry is the default.
+verified = ["+14155550100"]
+
+# One locked voice. Read once at call start; every TTS request uses it and the
+# guards drop any mid-call attempt to change it.
+[voice]
+provider = "elevenlabs"
+voice_id = "REPLACE_WITH_YOUR_CLONED_VOICE_ID"
+model = "eleven_flash_v2_5"
+stability = 0.5
+similarity_boost = 0.8
+
+[services]
+# Swap a provider by changing one word here (see src/pa_voice/providers.py).
+stt = "deepgram"
+llm = "anthropic"
+tts = "elevenlabs"
+llm_model = "claude-haiku-5-5"
+telephony = "twilio"   # or "mock" (default when real calls are disabled)
