@@ -44,6 +44,17 @@ class Disclosures:
             f"I'm calling about {self.purpose}."
         )
 
+    def merge_instructions(self, number: str) -> str:
+        """Spoken to the owner only, before the other party is merged in."""
+        return (
+            f"Hi {self.owner.first_name}, it's your AI assistant, ready to call about {self.purpose}. "
+            f"Tap Add Call, dial {_spoken_number(number)}, then tap Merge. "
+            f"When they answer, press pound or say go ahead."
+        )
+
+    def merge_timeout(self) -> str:
+        return "I didn't hear the call merge, so I'm hanging up. Ask me again when you're ready. Goodbye."
+
     def identity_answer(self) -> str:
         return (
             f"No, I'm an AI assistant acting for {self.owner.full_name}. I can keep helping, "

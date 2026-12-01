@@ -13,6 +13,7 @@ Run:  uvicorn pa_voice.server:app --port 7860
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import os
 from contextlib import asynccontextmanager
@@ -81,12 +82,10 @@ def call_state(service: CallService, call):
     )
 
 
-def make_sip_transport(sip):
-    """Pipecat's native SIP endpoint, registered with the trunk account."""
+def make_sip_connection(sip):
     from pipecat.transports.sip.connection import SIPConnection
-    from pipecat.transports.sip.transport import SIPParams, SIPTransport
 
-    connection = SIPConnection(
+    return SIPConnection(
         user=sip.user,
         domain=sip.domain,
         password=os.environ["SIP_PASS"],
@@ -94,19 +93,29 @@ def make_sip_transport(sip):
         reg_interval=sip.reg_interval,
         audio_codecs=("PCMU/8000/1", "PCMA/8000/1"),
     )
+
+
+def make_sip_transport(sip, connection=None):
+    """Pipecat's native SIP endpoint, registered with the trunk account."""
+    from pipecat.transports.sip.transport import SIPParams, SIPTransport
+
+    connection = connection or make_sip_connection(sip)
     return SIPTransport(
         connection,
         SIPParams(audio_in_enabled=True, audio_out_enabled=True, auto_answer=False, trunk=sip.domain),
     )
 
 
-async def _run(service: CallService, call_id: str, make_transport, sample_rate: int, dial_out=None) -> None:
+async def _run(service: CallService, call_id: str, make_transport, sample_rate: int, dial_out=None,
+               merge_number: str | None = None) -> None:
     from pa_voice.pipeline.bot import run_bot
 
     call = service.active[call_id]
     try:
         transport = make_transport()
-        await run_bot(transport, state=call_state(service, call), profile=service.profile,
+        state = call_state(service, call)
+        state.merge_number = merge_number
+        await run_bot(transport, state=state, profile=service.profile,
                       policy=service.policy, brief=call.brief, dial_out=dial_out,
                       sample_rate=sample_rate)
     except Exception as e:  # noqa: BLE001 - never leave a half-open call unlogged
@@ -131,7 +140,8 @@ class Lines:
     def allowed(self):
         """Lines this server may use, per [services] telephony."""
         t = self.service.profile.services.telephony
-        kinds = {"auto": ("bluetooth", "sip"), "bluetooth": ("bluetooth",), "sip": ("sip",)}.get(t, ())
+        kinds = {"auto": ("bluetooth", "sip", "merge"), "bluetooth": ("bluetooth",),
+                 "sip": ("sip", "merge")}.get(t, ())
         return [ln for ln in self.service.profile.lines if ln.kind in kinds]
 
     async def status(self) -> list[dict]:
@@ -152,7 +162,9 @@ class Lines:
             if ln.kind == "bluetooth" and not await self.phones[ln.name].available():
                 return None, f"phone line {name!r} is not connected over Bluetooth"
             return ln, ""
-        for ln in sorted((x for x in allowed if x.number == number), key=lambda x: x.kind != "bluetooth"):
+        # Never "merge" automatically: it needs you to tap Add call and Merge.
+        mine = [x for x in allowed if x.number == number and x.kind != "merge"]
+        for ln in sorted(mine, key=lambda x: x.kind != "bluetooth"):
             if ln.kind == "sip" or await self.phones[ln.name].available():
                 return ln, ""
         return None, f"no ready line shows {number}"
@@ -171,6 +183,11 @@ async def run_line_call(service: CallService, lines: Lines, call_id: str) -> Non
     if ln.kind == "bluetooth":
         phone = lines.phones[ln.name]
         await _run(service, call_id, lambda: phone.transport(dial=call.e164), SAMPLE_RATE)
+    elif ln.kind == "merge":
+        # Ring the owner's own phone; they add the gate-approved number and merge.
+        via = service.profile.line(ln.via)
+        await _run(service, call_id, lambda: make_sip_transport(via.sip), 8000,
+                   dial_out=service.profile.owner.mobile_number, merge_number=call.e164)
     else:
         await _run(service, call_id, lambda: make_sip_transport(ln.sip), 8000, dial_out=call.e164)
 
@@ -178,6 +195,56 @@ async def run_line_call(service: CallService, lines: Lines, call_id: str) -> Non
 async def run_sip_call(service: CallService, call_id: str) -> None:
     """Back-compat entry point: dial on the configured lines."""
     await run_line_call(service, Lines(service), call_id)
+
+
+def _number_from_sip(uri: str | None) -> str:
+    import re
+
+    m = re.search(r"(\+?\d{7,15})@", uri or "")
+    if not m:
+        return ""
+    d = m.group(1)
+    return d if d.startswith("+") else ("+1" + d[-10:] if len(d) >= 10 else d)
+
+
+async def serve_sip_inbound(service: CallService, ln) -> None:
+    """Answer calls forwarded to a SIP line: your carrier forwards the calls you
+    miss to this account's number, and the agent takes a message.
+
+    One registration, one call at a time; after each call it re-registers.
+    """
+    from pa_voice.pipeline.bot import run_bot
+
+    while True:
+        call_id = new_call_id()
+        brief = inbound_brief()
+        connection = make_sip_connection(ln.sip)
+        transport = make_sip_transport(ln.sip, connection)
+        req = DialRequest(to="unknown", purpose=brief.purpose, requested_by="inbound", line=ln.name)
+        call = ActiveCall(call_id, req, brief, "", ln.number)
+        state = call_state(service, call)
+
+        @connection.event_handler("incoming")
+        async def on_incoming(connection, data, call=call, state=state):
+            number = _number_from_sip(data.get("sipFrom"))
+            if service.active:
+                logger.info(f"Forwarded call from {number or 'unknown'} while busy; declining")
+                await connection.reject()
+                return
+            state.to_e164 = call.e164 = number or "unknown"
+            service.store.log(call.call_id, "request", direction="inbound", caller=number, line=ln.name)
+            service.active[call.call_id] = call
+            await connection.answer()
+
+        try:
+            await run_bot(transport, state=state, profile=service.profile, policy=service.policy,
+                          brief=brief, sample_rate=8000)
+        except Exception as e:  # noqa: BLE001 - keep listening after a bad call
+            logger.exception(f"Inbound SIP call {call_id} failed")
+            service.store.log(call_id, "outcome", outcome="failed", error=str(e))
+            await asyncio.sleep(5)
+        finally:
+            service.active.pop(call_id, None)
 
 
 async def answer_on_phone(service: CallService, line, ln, call_path: str, number: str) -> None:
@@ -194,14 +261,22 @@ async def answer_on_phone(service: CallService, line, ln, call_path: str, number
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    # Inbound answering needs a live D-Bus connection to each phone from startup.
+    # Inbound answering needs a live D-Bus connection to each phone from startup,
+    # and a standing SIP registration for each line that takes forwarded calls.
     lines = getattr(app.state.service, "line", None)
+    listeners = [
+        asyncio.create_task(serve_sip_inbound(app.state.service, ln))
+        for ln in (lines.allowed() if lines else ())
+        if ln.kind == "sip" and ln.sip.answer_incoming
+    ]
     for ln in lines.allowed() if lines else ():
         if ln.kind == "bluetooth" and ln.bluetooth.answer_incoming:
             phone = lines.phones[ln.name]
             if not await phone.available():
                 logger.warning(f"Inbound answering is on for {ln.name!r}, but the phone is not connected yet")
     yield
+    for t in listeners:
+        t.cancel()
 
 
 def create_app(service: CallService | None = None) -> FastAPI:

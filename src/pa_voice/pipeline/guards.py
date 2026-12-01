@@ -23,6 +23,7 @@ from loguru import logger
 from pipecat.frames.frames import (
     EndWorkerFrame,
     Frame,
+    InputDTMFFrame,
     InterimTranscriptionFrame,
     InterruptionFrame,
     LLMFullResponseEndFrame,
@@ -61,6 +62,10 @@ class CallState:
     safe_values: tuple[str, ...] = ()
     opened: bool = False
     ending: bool = False
+    # Merge mode: we rang the owner, who adds `merge_number` with their phone's
+    # own Add call + Merge. Nothing reaches the LLM until they say it's merged.
+    merge_number: str | None = None
+    merged: bool = False
     fixed_lines: set[str] = field(default_factory=set)
     final_lines: set[str] = field(default_factory=set)
 
@@ -68,7 +73,9 @@ class CallState:
         self.store.log(self.call_id, kind, **data)
 
 
-FINAL_KINDS = {"closing", "dnc_ack", "emergency", "no_ai"}
+FINAL_KINDS = {"closing", "dnc_ack", "emergency", "no_ai", "merge_timeout"}
+MERGE_WAIT_SECONDS = 180
+_MERGED = re.compile(r"\b(go ahead|they'?re on|you'?re on|merged|go for it)\b", re.IGNORECASE)
 
 
 def fixed_speech(state: CallState, text: str, kind: str) -> TTSSpeakFrame:
@@ -104,8 +111,31 @@ class InboundGuard(FrameProcessor):
 
     def start_opening_timer(self) -> None:
         """Call when the far end answers. If they stay silent, open anyway."""
+        s = self.state
+        if s.merge_number and not s.merged:
+            if not self._opening_task:
+                self._opening_task = self.create_task(self._await_merge(), "merge-wait")
+            return
         if self.opening_wait_seconds and not self._opening_task:
             self._opening_task = self.create_task(self._open_after_wait(), "opening-timer")
+
+    async def _await_merge(self) -> None:
+        s = self.state
+        await self.push_frame(fixed_speech(s, s.disclosures.merge_instructions(s.merge_number), "merge_instructions"))
+        await asyncio.sleep(MERGE_WAIT_SECONDS)
+        if not s.merged and not s.ending:
+            await self._end_with(s.disclosures.merge_timeout(), "merge_timeout", "merge_timeout")
+
+    async def _on_merged(self, how: str) -> None:
+        s = self.state
+        if s.merged:
+            return
+        s.merged = True
+        s.log("merged", how=how, to=s.merge_number)
+        if self._opening_task:
+            await self.cancel_task(self._opening_task)
+        self._opening_task = None
+        await self._open()  # the other party hears the full disclosure first
 
     async def _open_after_wait(self) -> None:
         await asyncio.sleep(self.opening_wait_seconds)
@@ -131,11 +161,22 @@ class InboundGuard(FrameProcessor):
             await self.push_frame(frame, direction)
             return
 
+        s = self.state
+        if s.merge_number and not s.merged and direction == FrameDirection.DOWNSTREAM:
+            if isinstance(frame, InputDTMFFrame):
+                if str(frame.button.value) == "#":
+                    await self._on_merged("pound")
+                return
+            if isinstance(frame, TranscriptionFrame):
+                s.log("transcript", role="owner", text=sensitive.redact(frame.text or "", s.secrets))
+                if _MERGED.search(frame.text or ""):
+                    await self._on_merged("spoken")
+                return  # the owner's setup talk never reaches the LLM
+
         if not (isinstance(frame, TranscriptionFrame) and direction == FrameDirection.DOWNSTREAM):
             await self.push_frame(frame, direction)
             return
 
-        s = self.state
         text = frame.text or ""
         clean = sensitive.redact(text, s.secrets)
         s.log("transcript", role="other", text=clean)
