@@ -28,9 +28,16 @@ class Disclosures:
     owner: Owner
     purpose: str
     recorded: bool = True
+    inbound: bool = False  # we answered the owner's phone instead of placing a call
 
     def opening(self) -> str:
         rec = " and this call is recorded and transcribed" if self.recorded else ""
+        if self.inbound:
+            return (
+                f"Hi, you've reached {self.owner.full_name}'s AI assistant. "
+                f"I'm not {self.owner.first_name} personally{rec}. "
+                f"{self.owner.first_name} can't pick up right now. Who's calling, and what's it about?"
+            )
         return (
             f"Hi, this is an AI assistant calling on behalf of {self.owner.full_name}. "
             f"I'm not {self.owner.first_name} personally, I'm their AI assistant{rec}. "
@@ -44,6 +51,11 @@ class Disclosures:
         )
 
     def closing(self) -> str:
+        if self.inbound:
+            return (
+                f"Thanks, I'll pass this on to {self.owner.first_name}. "
+                f"Again, this was {self.owner.full_name}'s AI assistant. Goodbye."
+            )
         return (
             f"Thanks for your help. Again, this was {self.owner.full_name}'s AI assistant. "
             f"{self.owner.first_name} can be reached at {_spoken_number(self.owner.callback_number)}. Goodbye."

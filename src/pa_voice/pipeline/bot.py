@@ -41,12 +41,24 @@ class Brief:
     settle_for: str = ""
     boundaries: list[str] = field(default_factory=list)
     safe_values: list[str] = field(default_factory=list)  # OK to say/key: order no., ZIP
+    inbound: bool = False  # answering the owner's phone: take a message
+
+
+def inbound_brief(caller: str = "") -> Brief:
+    return Brief(
+        purpose="taking a message because the owner could not pick up",
+        objective="Find out who is calling, what it is about, and the best number and time to call back.",
+        facts=[f"Caller ID shown: {caller or 'unknown'}"],
+        boundaries=["Do not agree to anything, book anything, or share the owner's whereabouts or schedule."],
+        inbound=True,
+    )
 
 
 def system_instruction(profile: Profile, brief: Brief, secrets: tuple[str, ...]) -> str:
     o = profile.owner
+    how = "that you answered because they could not pick up" if brief.inbound else "you placed on their behalf"
     lines = [
-        f"You are the AI phone assistant of {o.full_name}, on a live phone call you placed on their behalf.",
+        f"You are the AI phone assistant of {o.full_name}, on a live phone call {how}.",
         f"Purpose of the call: {brief.purpose}.",
     ]
     if brief.objective:
@@ -122,6 +134,7 @@ async def run_bot(
     brief: Brief,
     handle_sigint: bool = False,
     dial_out: str | None = None,
+    sample_rate: int = 8000,
 ) -> None:
     logger.info(f"Starting call {state.call_id} to {state.to_e164}")
     pipeline, inbound = build_pipeline(transport, state=state, profile=profile, policy=policy, brief=brief)
@@ -130,8 +143,8 @@ async def run_bot(
         params=PipelineParams(
             enable_metrics=True,
             enable_usage_metrics=True,
-            audio_in_sample_rate=8000,
-            audio_out_sample_rate=8000,
+            audio_in_sample_rate=sample_rate,
+            audio_out_sample_rate=sample_rate,
         ),
     )
     runner = WorkerRunner(handle_sigint=handle_sigint)
@@ -178,6 +191,8 @@ async def run_bot(
         async def on_dialout_answered(transport, data):
             await answered()
 
+    if dial_out or getattr(transport, "dials_itself", False):
+        # SIP, or the owner's phone over Bluetooth: the transport reports how dialing went.
         @transport.event_handler("on_dialout_error")
         async def on_dialout_error(transport, data):
             state.log("outcome", outcome="failed", error=str(data))

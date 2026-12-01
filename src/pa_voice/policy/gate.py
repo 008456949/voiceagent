@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from zoneinfo import ZoneInfo
 
-from pa_voice.config import Policy, Profile
+from pa_voice.config import FIXED_ID_LINES, Policy, Profile
 from pa_voice.policy.numbers import HARD_CLASSES, NumberClass, classify
 from pa_voice.store import Store, utcnow
 
@@ -34,6 +34,7 @@ class DialRequest:
     recipient_timezone: str | None = None  # from the contact or business record
     expected_call: bool = False  # recipient asked for a call at this time
     requested_by: str = "api"
+    line: str | None = None  # a named line from the profile, or "auto"
 
 
 @dataclass
@@ -151,9 +152,14 @@ class PreDialGate:
             return result(Decision.REFUSE, info)
 
         # 6. Caller ID and purpose
-        caller_id = req.caller_id or self.profile.default_caller_id
-        if caller_id != self.profile.default_caller_id and self.profile.services.telephony == "sip":
-            checks.append(CheckResult("caller_id", False, detail="the SIP account can only present its own caller ID"))
+        if req.line and req.line != "auto" and self.profile.line(req.line) is None:
+            checks.append(CheckResult("caller_id", False, detail=f"no line named {req.line!r}"))
+            return result(Decision.REFUSE, info)
+        shown = self.profile.caller_id_for(req.line)
+        caller_id = req.caller_id or shown
+        line = req.line if req.line and req.line != "auto" else self.profile.services.telephony
+        if caller_id != shown and (line in FIXED_ID_LINES or self.profile.line(line)):
+            checks.append(CheckResult("caller_id", False, detail=f"the {line} line can only present its own number"))
             return result(Decision.REFUSE, info)
         if caller_id not in self.profile.verified_caller_ids:
             checks.append(CheckResult("caller_id", False, detail=f"{caller_id} is not a verified number you own"))

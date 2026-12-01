@@ -61,17 +61,68 @@ class SipAccount:
 
 
 @dataclass(frozen=True)
+class BluetoothPhone:
+    """The owner's own phone, paired with the agent's computer as a hands-free kit.
+
+    Calls go out on the phone's own SIM and number. `address` picks the phone
+    when more than one is paired. `source`/`sink` override the PipeWire call
+    audio nodes if auto-detection picks the wrong ones.
+    """
+
+    address: str = ""
+    backend: str = "pipewire"  # "pipewire" (PipeWire 1.4+) | "ofono"
+    source: str = ""
+    sink: str = ""
+    answer_incoming: bool = False  # answer calls the owner doesn't pick up
+    answer_after_seconds: float = 15.0
+
+
+# Lines that can only present their own number (the gate enforces it).
+FIXED_ID_LINES = ("sip", "bluetooth", "auto")
+LINE_KINDS = ("bluetooth", "sip")
+
+
+@dataclass(frozen=True)
+class Line:
+    """One way to place a call, with the number it shows.
+
+    A Bluetooth line is a phone paired with the agent's box: your own phone, or a
+    spare phone that stays next to the box with another SIM (a Tello line, say).
+    A SIP line is a trunk account. A line always shows its own number.
+    """
+
+    name: str
+    kind: str  # "bluetooth" | "sip"
+    number: str
+    bluetooth: BluetoothPhone | None = None
+    sip: SipAccount | None = None
+
+
+@dataclass(frozen=True)
 class Profile:
     owner: Owner
     verified_caller_ids: tuple[str, ...]
     voice: VoiceProfile
     services: Services
     sip: SipAccount | None = None
+    bluetooth: BluetoothPhone | None = None
+    lines: tuple[Line, ...] = ()
+
+    def line(self, name: str) -> Line | None:
+        return next((ln for ln in self.lines if ln.name == name), None)
+
+    def caller_id_for(self, line: str | None) -> str:
+        """The number a call shows: the named line's own number, else the default."""
+        ln = self.line(line) if line and line != "auto" else None
+        return ln.number if ln else self.default_caller_id
 
     @property
     def default_caller_id(self) -> str:
-        # Over SIP the trunk account decides the caller ID, so that's the one we use.
-        if self.services.telephony == "sip" and self.sip:
+        t = self.services.telephony
+        # Bluetooth: the phone's own SIM decides. SIP: the trunk account decides.
+        if t in ("bluetooth", "auto"):
+            return self.owner.mobile_number
+        if t == "sip" and self.sip:
             return self.sip.caller_id
         return self.verified_caller_ids[0]
 
@@ -139,6 +190,13 @@ def load_profile(path: Path | None = None) -> Profile:
     if os.getenv("PA_VOICE_ALLOW_REAL_CALLS") != "1":
         telephony = "mock"
     sip = SipAccount(**d["sip"]) if "sip" in d else None
+    bluetooth = BluetoothPhone(**d["bluetooth"]) if "bluetooth" in d else None
+    verified = tuple(d["caller_id"]["verified"])
+    lines = _lines(d, o["mobile_number"], sip, bluetooth)
+    for ln in lines:
+        if ln.number not in verified:
+            # Truth in Caller ID: every line must show a number you own and verified.
+            raise ValueError(f"line {ln.name!r} shows {ln.number}, which is not in [caller_id] verified")
     return Profile(
         owner=Owner(
             full_name=o["full_name"],
@@ -147,8 +205,32 @@ def load_profile(path: Path | None = None) -> Profile:
             mobile_number=o["mobile_number"],
             callback_number=o["callback_number"],
         ),
-        verified_caller_ids=tuple(d["caller_id"]["verified"]),
+        verified_caller_ids=verified,
         voice=VoiceProfile(**d["voice"]),
         services=Services(**{**services, "telephony": telephony}),
         sip=sip,
+        bluetooth=bluetooth,
+        lines=lines,
     )
+
+
+def _lines(d: dict, mobile: str, sip: SipAccount | None, bluetooth: BluetoothPhone | None) -> tuple[Line, ...]:
+    """[[lines]] entries, plus the [bluetooth] and [sip] sections as lines "phone" and "sip"."""
+    out: list[Line] = []
+    if bluetooth:
+        out.append(Line("phone", "bluetooth", mobile, bluetooth=bluetooth))
+    if sip:
+        out.append(Line("sip", "sip", sip.caller_id, sip=sip))
+    for e in d.get("lines", []):
+        e = dict(e)
+        name, kind, number = e.pop("name"), e.pop("kind"), e.pop("number")
+        if kind not in LINE_KINDS:
+            raise ValueError(f"line {name!r}: kind must be one of {LINE_KINDS}")
+        if kind == "bluetooth":
+            out.append(Line(name, kind, number, bluetooth=BluetoothPhone(**e)))
+        else:
+            out.append(Line(name, kind, number, sip=SipAccount(caller_id=number, **e)))
+    names = [ln.name for ln in out]
+    if len(set(names)) != len(names) or "auto" in names:
+        raise ValueError(f"line names must be unique and not 'auto': {names}")
+    return tuple(out)

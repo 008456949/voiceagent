@@ -1,8 +1,10 @@
 """HTTP + websocket server.
 
 POST /calls                 place a call (agent API key); runs the pre-dial gate,
-                            then dials over SIP (default) or Twilio (optional)
+                            then dials on the owner's phone over Bluetooth when it is
+                            connected, else over the SIP trunk ("auto"), or Twilio
 POST /approvals/{id}        owner approves a soft-blocked call (owner token)
+GET  /lines                 your lines (own phone, spare phone, SIP) and which are ready
 GET  /calls/{id}            the call log record
 WS   /ws                    Twilio media stream for an approved call (Twilio only)
 
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import hmac
 import os
+from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket
@@ -21,11 +24,11 @@ from pydantic import BaseModel, Field
 
 from pa_voice.config import load_policy, load_profile
 from pa_voice.dialers import MockDialer, make_dialer
-from pa_voice.pipeline.bot import Brief
+from pa_voice.pipeline.bot import Brief, inbound_brief
 from pa_voice.policy.gate import DialRequest
 from pa_voice.safety.disclosure import Disclosures
-from pa_voice.service import CallService
-from pa_voice.store import Store
+from pa_voice.service import ActiveCall, CallService
+from pa_voice.store import Store, new_call_id
 
 load_dotenv(override=False)
 
@@ -55,6 +58,7 @@ class CallIn(BaseModel):
     safe_values: list[str] = []
     recipient_timezone: str | None = None
     expected_call: bool = False
+    line: str | None = None  # a line name from GET /lines, or "auto" (your own number)
 
 
 class ApprovalIn(BaseModel):
@@ -69,7 +73,8 @@ def call_state(service: CallService, call):
         call_id=call.call_id,
         to_e164=call.e164,
         owner=service.profile.owner,
-        disclosures=Disclosures(service.profile.owner, call.brief.purpose, service.policy.record_calls),
+        disclosures=Disclosures(service.profile.owner, call.brief.purpose, service.policy.record_calls,
+                                inbound=call.brief.inbound),
         store=service.store,
         secrets=service.secrets,
         safe_values=tuple(call.brief.safe_values),
@@ -95,22 +100,108 @@ def make_sip_transport(sip):
     )
 
 
-async def run_sip_call(service: CallService, call_id: str) -> None:
+async def _run(service: CallService, call_id: str, make_transport, sample_rate: int, dial_out=None) -> None:
     from pa_voice.pipeline.bot import run_bot
 
     call = service.active[call_id]
-    if service.profile.sip is None:
-        service.store.log(call_id, "outcome", outcome="failed", error="no [sip] account in profile")
-        return
     try:
-        transport = make_sip_transport(service.profile.sip)
+        transport = make_transport()
         await run_bot(transport, state=call_state(service, call), profile=service.profile,
-                      policy=service.policy, brief=call.brief, dial_out=call.e164)
+                      policy=service.policy, brief=call.brief, dial_out=dial_out,
+                      sample_rate=sample_rate)
     except Exception as e:  # noqa: BLE001 - never leave a half-open call unlogged
-        logger.exception(f"SIP call {call_id} failed")
+        logger.exception(f"Call {call_id} failed")
         service.store.log(call_id, "outcome", outcome="failed", error=str(e))
     finally:
         service.active.pop(call_id, None)
+
+
+class Lines:
+    """The calling lines from the profile, ready to dial: phones and SIP accounts."""
+
+    def __init__(self, service: CallService):
+        self.service = service
+        self.phones = {}  # line name -> PhoneLine
+        for ln in service.profile.lines:
+            if ln.kind == "bluetooth":
+                from pa_voice.bridge.line import PhoneLine
+
+                self.phones[ln.name] = PhoneLine(ln.bluetooth)
+
+    def allowed(self):
+        """Lines this server may use, per [services] telephony."""
+        t = self.service.profile.services.telephony
+        kinds = {"auto": ("bluetooth", "sip"), "bluetooth": ("bluetooth",), "sip": ("sip",)}.get(t, ())
+        return [ln for ln in self.service.profile.lines if ln.kind in kinds]
+
+    async def status(self) -> list[dict]:
+        out = []
+        for ln in self.allowed():
+            ready = await self.phones[ln.name].available() if ln.kind == "bluetooth" else True
+            out.append({"name": ln.name, "kind": ln.kind, "number": ln.number, "ready": ready})
+        return out
+
+    async def pick(self, name: str | None, number: str):
+        """The named line, or for "auto" the best ready line showing `number`:
+        a phone in Bluetooth range first (free, its own SIM), then SIP."""
+        allowed = self.allowed()
+        if name and name != "auto":
+            ln = next((x for x in allowed if x.name == name), None)
+            if ln is None:
+                return None, f"line {name!r} is not enabled"
+            if ln.kind == "bluetooth" and not await self.phones[ln.name].available():
+                return None, f"phone line {name!r} is not connected over Bluetooth"
+            return ln, ""
+        for ln in sorted((x for x in allowed if x.number == number), key=lambda x: x.kind != "bluetooth"):
+            if ln.kind == "sip" or await self.phones[ln.name].available():
+                return ln, ""
+        return None, f"no ready line shows {number}"
+
+
+async def run_line_call(service: CallService, lines: Lines, call_id: str) -> None:
+    from pa_voice.bridge.line import SAMPLE_RATE
+
+    call = service.active[call_id]
+    ln, why = await lines.pick(call.request.line, call.caller_id)
+    if ln is None:
+        service.store.log(call_id, "outcome", outcome="failed", error=why)
+        service.active.pop(call_id, None)
+        return
+    service.store.log(call_id, "line", line=ln.name, kind=ln.kind, number=ln.number)
+    if ln.kind == "bluetooth":
+        phone = lines.phones[ln.name]
+        await _run(service, call_id, lambda: phone.transport(dial=call.e164), SAMPLE_RATE)
+    else:
+        await _run(service, call_id, lambda: make_sip_transport(ln.sip), 8000, dial_out=call.e164)
+
+
+async def run_sip_call(service: CallService, call_id: str) -> None:
+    """Back-compat entry point: dial on the configured lines."""
+    await run_line_call(service, Lines(service), call_id)
+
+
+async def answer_on_phone(service: CallService, line, ln, call_path: str, number: str) -> None:
+    """Take a call the owner let ring: fixed greeting, take a message, log it."""
+    from pa_voice.bridge.line import SAMPLE_RATE
+
+    call_id = new_call_id()
+    brief = inbound_brief(number)
+    req = DialRequest(to=number or "unknown", purpose=brief.purpose, requested_by="inbound", line=ln.name)
+    service.store.log(call_id, "request", direction="inbound", caller=number, line=ln.name)
+    service.active[call_id] = ActiveCall(call_id, req, brief, number, ln.number)
+    await _run(service, call_id, lambda: line.transport(answer_call=call_path), SAMPLE_RATE)
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    # Inbound answering needs a live D-Bus connection to each phone from startup.
+    lines = getattr(app.state.service, "line", None)
+    for ln in lines.allowed() if lines else ():
+        if ln.kind == "bluetooth" and ln.bluetooth.answer_incoming:
+            phone = lines.phones[ln.name]
+            if not await phone.available():
+                logger.warning(f"Inbound answering is on for {ln.name!r}, but the phone is not connected yet")
+    yield
 
 
 def create_app(service: CallService | None = None) -> FastAPI:
@@ -123,8 +214,20 @@ def create_app(service: CallService | None = None) -> FastAPI:
             dialer=MockDialer(),
             secrets=tuple(s for s in os.getenv("PA_VOICE_SECRETS", "").split(",") if s),
         )
-        service.dialer = make_dialer(profile.services.telephony, launch=lambda cid: run_sip_call(service, cid))
-    app = FastAPI(title="PA voice agent")
+        lines = Lines(service)
+        launch = None
+        if profile.services.telephony in ("auto", "bluetooth", "sip"):
+            launch = lambda cid: run_line_call(service, lines, cid)
+        service.dialer = make_dialer(profile.services.telephony, launch=launch)
+        service.line = lines
+        for ln in lines.allowed():
+            if ln.kind == "bluetooth" and ln.bluetooth.answer_incoming:
+                phone = lines.phones[ln.name]
+                phone.watch_incoming(
+                    lambda path, number, phone=phone, ln=ln: answer_on_phone(service, phone, ln, path, number),
+                    busy=lambda: bool(service.active),
+                )
+    app = FastAPI(title="PA voice agent", lifespan=_lifespan)
     app.state.service = service
 
     @app.post("/calls", dependencies=[Depends(agent_auth)])
@@ -136,6 +239,7 @@ def create_app(service: CallService | None = None) -> FastAPI:
             recipient_timezone=body.recipient_timezone,
             expected_call=body.expected_call,
             requested_by="api",
+            line=body.line,
         )
         brief = Brief(body.purpose, body.objective, body.facts, body.settle_for, body.boundaries, body.safe_values)
         p = service.place_call(req, brief)
@@ -153,6 +257,12 @@ def create_app(service: CallService | None = None) -> FastAPI:
             raise HTTPException(404, "no such pending call")
         p = service.approve(approval_id, body.approved_by, body.reason)
         return {"call_id": p.call_id, "decision": p.decision.value, "reasons": p.reasons}
+
+    @app.get("/lines", dependencies=[Depends(agent_auth)])
+    async def list_lines():
+        """Which lines can call right now, and the number each one shows."""
+        lines = service.line
+        return {"lines": await lines.status() if lines else [], "default": service.profile.default_caller_id}
 
     @app.get("/calls/{call_id}", dependencies=[Depends(agent_auth)])
     def get_call(call_id: str):

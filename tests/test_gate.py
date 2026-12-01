@@ -135,4 +135,4 @@ def test_sip_only_presents_the_trunk_caller_id(policy, profile, store):
     # Verified, but not the trunk account's identity: SIP can't present it.
     g = gate(policy, sip_profile, store).check(req("+12125551234", caller_id="+13105550199"))
     assert g.decision is Decision.REFUSE
-    assert "SIP" in g.reasons[0]
+    assert "sip line" in g.reasons[0]
