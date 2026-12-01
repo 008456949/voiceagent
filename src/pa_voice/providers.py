@@ -80,7 +80,21 @@ def _elevenlabs_tts(voice: VoiceProfile):
     )
 
 
-TTS: dict[str, Callable] = {"pocket_tts": _pocket_tts, "elevenlabs": _elevenlabs_tts}
+def _xtts(voice: VoiceProfile):
+    # Coqui XTTS-v2 behind its streaming server (needs a GPU for phone latency).
+    # voice_id is the speaker name registered on that server from your WAV.
+    # Model license (Coqui Public Model License) is non-commercial: personal use only.
+    import aiohttp
+    from pipecat.services.xtts.tts import XTTSService
+
+    return XTTSService(
+        aiohttp_session=aiohttp.ClientSession(),
+        base_url=os.getenv("XTTS_BASE_URL", "http://localhost:8000"),
+        settings=XTTSService.Settings(voice=voice.voice_id),
+    )
+
+
+TTS: dict[str, Callable] = {"pocket_tts": _pocket_tts, "xtts": _xtts, "elevenlabs": _elevenlabs_tts}
 
 
 # ---- LLM brain --------------------------------------------------------------

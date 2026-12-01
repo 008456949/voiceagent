@@ -11,9 +11,9 @@ Follows the design docs: *PA Voice Agent: Architecture v1* and *Calling safety l
 
 | Slot | Default | Cost | Optional swap |
 |---|---|---|---|
-| Telephony | Pipecat's native SIP transport (baresip). The bot registers as a SIP phone with a cheap trunk (VoIP.ms shown, Telnyx works). No Twilio, no PBX, no media server | about $0.01/min out, about $1/mo for a DID | Twilio (`telephony = "twilio"`) |
+| Telephony | `auto`: **your own phone over Bluetooth** (the box is its hands-free kit, so calls use your SIM and number) when it's in range; otherwise Pipecat's native SIP transport (baresip) with a cheap trunk showing your mobile number. More lines (a spare phone with a Tello SIM, a rooted Android gateway) can be picked per call. See [docs/phone-lines.md](docs/phone-lines.md) | Bluetooth free; SIP about $0.01/min out, about $1/mo for a DID | Twilio (`telephony = "twilio"`) |
 | Speech to text | Moonshine, local ONNX on the CPU (MIT) | free | Whisper (GPU), Deepgram |
-| Cloned voice | Kyutai Pocket TTS, CPU-only, cloned from a 10-30 s WAV of your voice | free | ElevenLabs |
+| Cloned voice | Kyutai Pocket TTS, CPU-only, cloned from a 10-30 s WAV of your voice | free | XTTS-v2 (GPU), ElevenLabs |
 | LLM | Claude Haiku 5.5 | about $0.001 per call minute | Ollama (needs a GPU) |
 
 Rough monthly cost for 20 ten-minute calls (200 minutes):
@@ -34,12 +34,26 @@ may show a spam label. Pocket TTS clone quality varies; ElevenLabs is the paid u
 Over SIP the bot can only present the trunk account's caller ID, and the gate refuses any other.
 Recording over SIP needs local capture, which is not wired yet.
 
+### Free voice cloning, compared
+
+| Model | Runs on | Fast enough for a live call | License | Verdict |
+|---|---|---|---|---|
+| **Pocket TTS** (Kyutai) | CPU | Yes, streams | MIT code, CC-BY 4.0 weights | Default: the only one that is real-time on a plain CPU |
+| XTTS-v2 (Coqui, community-maintained fork) | GPU | Yes with a GPU, via its streaming server | Coqui Public Model License: non-commercial, fine for personal use | Wired in as `tts = "xtts"`; better clones, needs a GPU box |
+| F5-TTS | GPU | Borderline: no native streaming, higher first-word delay | Code MIT, weights CC-BY-NC | Good quality, not wired in: too slow for turn-taking |
+| Chatterbox (Resemble AI) | GPU recommended | Yes with a GPU | MIT | A strong alternative to XTTS if Pipecat adds a service |
+| OpenVoice v2 | CPU or GPU | Yes | MIT | Converts tone over a base voice; weaker likeness |
+
+Licenses and speeds are from the projects' own pages as of December 2026; check them before
+relying on one. Whatever model you use, clone only your own voice, with your consent on file.
+
 ## Built on, not from scratch
 
 | Need | Reused | What we wrote |
 |---|---|---|
 | Real-time voice loop, barge-in, VAD, turn-taking | **Pipecat 1.17** (BSD-2). `pipeline/bot.py` started as Pipecat's own CLI scaffold and was changed in place | Two guard processors around the LLM |
-| SIP calling (register, dial, RTP audio) | Pipecat `SIPTransport` / `SIPConnection` (baresip) | `server.make_sip_transport`, `dialers.SipDialer` |
+| Calling on your own phone (dial, answer, hang up, keypad tones) | Bluetooth hands-free (HFP) via **PipeWire 1.4's Telephony service** or **oFono**, both on oFono's D-Bus API; **dbus-fast** client | `bridge/telephony.py` (client), `bridge/transport.py` (a Pipecat transport over the call audio), `bridge/line.py` (inbound answering) |
+| SIP calling (register, dial, RTP audio) | Pipecat `SIPTransport` / `SIPConnection` (baresip) | `server.make_sip_transport`, `server.Lines` |
 | Twilio media streams (optional) | Pipecat `TwilioFrameSerializer` + `parse_telephony_websocket` | Reject streams for calls the gate never approved |
 | STT / voice clone / LLM | Pipecat's Moonshine, Pocket TTS, Anthropic, Ollama, Deepgram and ElevenLabs services | `providers.py`: one-word swap per slot |
 | Uninterruptible disclosure lines | Pipecat `TTSSpeakFrame(interruptible=False)` | Fixed templates in `safety/disclosure.py` |
@@ -63,9 +77,10 @@ src/pa_voice/
   pipeline/guards.py        InboundGuard / OutboundGuard (Pipecat FrameProcessors)
   pipeline/bot.py           the per-call pipeline (from the Pipecat scaffold)
   providers.py              swappable STT / TTS / LLM
-  dialers.py                SipDialer (default for real calls), TwilioDialer, MockDialer
+  bridge/                   your own phone as a line over Bluetooth (PipeWire Telephony / oFono)
+  dialers.py                LaunchDialer (lines: auto, bluetooth, sip), TwilioDialer, MockDialer
   service.py                control plane: gate -> approval -> dial; REST/CLI/MCP all call this
-  server.py                 FastAPI: POST /calls, POST /approvals/{id}, GET /calls/{id}, WS /ws
+  server.py                 FastAPI: POST /calls, POST /approvals/{id}, GET /lines, GET /calls/{id}, WS /ws
   store.py                  SQLite: do-not-call list + append-only call log
 ```
 
@@ -94,20 +109,22 @@ src/pa_voice/
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]" --extra-index-url https://download.pytorch.org/whl/cpu   # CPU-only torch
-pytest                                   # 107 tests, no accounts needed (PA_VOICE_TEST_LOCAL_MODELS=1 also loads the local models)
+pytest                                   # 123 tests (122 run, 1 needs local models), no accounts needed (PA_VOICE_TEST_LOCAL_MODELS=1 also loads the local models)
 
 pa-voice check +12125551234 --purpose "reschedule my dentist appointment" --consent business_line
 pa-voice call  +12125551234 --purpose "reschedule my dentist appointment" --consent business_line   # mock dialer
 uvicorn pa_voice.server:app --port 7860
 ```
 
-Real calls over SIP (the default) need all of:
+Real calls need `PA_VOICE_ALLOW_REAL_CALLS=1` and `ANTHROPIC_API_KEY` in `.env`, a 10-30 s WAV of
+your own voice at `voice/mimi_reference.wav` (your consent on file; never committed), and an
+always-on box (Raspberry Pi, mini PC, old laptop) or a small cloud server. Then any of:
 
-1. `PA_VOICE_ALLOW_REAL_CALLS=1` and `SIP_PASS` in `.env`, plus `ANTHROPIC_API_KEY`.
-2. A VoIP.ms account (or another SIP trunk) with a sub-account for the agent. Verify your mobile
-   as its CallerID in the portal and put the same number in `[sip] caller_id` and `[caller_id] verified`.
-3. A 10-30 s WAV of your own voice at `voice/mimi_reference.wav` (your consent on file; not committed).
-4. A machine that stays on while calls run. No public URL is needed: the bot registers outbound.
+- **Your own phone (free):** a Linux box with PipeWire 1.4+, your phone paired to it, and its
+  address in `[bluetooth]`. Steps in [docs/phone-lines.md](docs/phone-lines.md).
+- **Anywhere (SIP):** a VoIP.ms (or other trunk) sub-account with your mobile verified as its
+  CallerID, the same number in `[sip] caller_id`, and `SIP_PASS` in `.env`. No public URL needed:
+  the bot registers outbound. Forward unanswered calls from your mobile to the trunk's number.
 
 Twilio instead: `telephony = "twilio"`, the Twilio keys, your mobile verified as a Twilio caller ID,
 and a public `wss://` URL for `/ws`.

@@ -47,6 +47,7 @@ class CallService:
     clock: object = utcnow
     active: dict[str, ActiveCall] = field(default_factory=dict)
     pending: dict[str, tuple[str, DialRequest, Brief]] = field(default_factory=dict)
+    line: object = None  # the owner's phone over Bluetooth, when inbound answering is on
 
     @property
     def gate(self) -> PreDialGate:
@@ -64,6 +65,7 @@ class CallService:
             direction="outbound",
             requested_by=req.requested_by,
             expected_call=req.expected_call,
+            line=req.line or "default",
         )
         return self._gate_and_dial(call_id, req, brief, approval=None)
 
@@ -91,7 +93,13 @@ class CallService:
         if g.decision is Decision.REFUSE:
             self.store.log(call_id, "outcome", outcome="refused_by_gate")
             return placed
-        caller_id = req.caller_id or self.profile.default_caller_id
+        if getattr(self.dialer, "single_line", False) and self.active:
+            # One phone, one call: the agent never puts a live call on hold to dial.
+            placed.decision = Decision.REFUSE
+            placed.reasons = ["line_busy: the agent is already on a call"]
+            self.store.log(call_id, "outcome", outcome="line_busy")
+            return placed
+        caller_id = req.caller_id or self.profile.caller_id_for(req.line)
         self.active[call_id] = ActiveCall(call_id, req, brief, g.e164, caller_id)
         res = self.dialer.dial(g.e164, caller_id, call_id, record=self.policy.record_calls)
         self.store.log(call_id, "dialed", provider=res.provider, provider_call_id=res.provider_call_id, caller_id=caller_id)

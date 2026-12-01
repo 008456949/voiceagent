@@ -1,8 +1,10 @@
 """Telephony dialers: start an approved outbound call.
 
-- SipDialer (default for real calls): the bot itself is a SIP phone, using
-  Pipecat's native SIP transport (baresip), registered with a cheap SIP trunk
-  such as VoIP.ms or Telnyx. No Twilio, no PBX, no media server.
+- "auto" (default for real calls): the owner's own phone over Bluetooth when it
+  is connected, otherwise the SIP trunk. Both show the owner's mobile number.
+- "bluetooth": only the owner's phone (pa_voice.bridge), on its own SIM.
+- "sip": the bot itself is a SIP phone, using Pipecat's native SIP transport
+  (baresip), registered with a cheap SIP trunk such as VoIP.ms or Telnyx.
 - TwilioDialer (optional): Twilio places the call and streams media to /ws.
 - MockDialer: records the request. Used whenever real calls are not enabled.
 
@@ -77,31 +79,40 @@ class TwilioDialer:
         return DialResult("twilio", call.sid)
 
 
-class SipDialer:
-    """Starts the call's pipeline, which registers and dials over SIP.
+class LaunchDialer:
+    """Starts the call's pipeline, which dials on its own line (SIP or the phone).
 
-    `launch(call_id)` is supplied by the server: it builds the SIP transport and
+    `launch(call_id)` is supplied by the server: it builds the transport and
     runs the bot. Must be called from the event loop (the async /calls route).
     """
 
-    name = "sip"
-
-    def __init__(self, launch: Callable[[str], Awaitable[None]]):
+    def __init__(self, name: str, launch: Callable[[str], Awaitable[None]]):
+        self.name = name
         self.launch = launch
         self.tasks: dict[str, asyncio.Task] = {}
+        # A phone has one line: one agent call at a time.
+        self.single_line = name in ("bluetooth", "auto")
 
     def dial(self, to: str, caller_id: str, call_id: str, record: bool) -> DialResult:
         self.tasks[call_id] = asyncio.get_running_loop().create_task(self.launch(call_id))
-        return DialResult("sip", f"sip:{call_id}")
+        return DialResult(self.name, f"{self.name}:{call_id}")
+
+
+class SipDialer(LaunchDialer):
+    def __init__(self, launch: Callable[[str], Awaitable[None]]):
+        super().__init__("sip", launch)
+
+
+REAL = ("twilio", "sip", "bluetooth", "auto")
 
 
 def make_dialer(kind: str, launch: Callable[[str], Awaitable[None]] | None = None) -> Dialer:
-    if kind in ("twilio", "sip"):
+    if kind in REAL:
         if os.getenv("PA_VOICE_ALLOW_REAL_CALLS") != "1":
             raise RuntimeError("Real calls are disabled. Set PA_VOICE_ALLOW_REAL_CALLS=1 to enable.")
         if kind == "twilio":
             return TwilioDialer()
         if launch is None:
-            raise RuntimeError("SIP dialing runs inside the server (pa_voice.server).")
-        return SipDialer(launch)
+            raise RuntimeError(f"{kind} dialing runs inside the server (pa_voice.server).")
+        return SipDialer(launch) if kind == "sip" else LaunchDialer(kind, launch)
     return MockDialer()

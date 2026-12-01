@@ -13,12 +13,23 @@ callback_number = "+14155550100"  # read out in the closing line and voicemail
 # refused (Truth in Caller ID Act). The first entry is the default.
 verified = ["+14155550100"]
 
-# Default telephony: the bot registers directly with a SIP trunk. No Twilio,
-# no PBX or media server to run. VoIP.ms shown; any SIP trunk works.
+# Your own phone, paired with the agent's always-on box (Raspberry Pi, mini PC,
+# old laptop) as a Bluetooth hands-free kit. Calls go out on your own SIM and
+# number for free. Needs Linux with PipeWire 1.4+ (or oFono).
+[bluetooth]
+address = "AA:BB:CC:DD:EE:FF"     # your phone's Bluetooth address (bluetoothctl devices)
+backend = "pipewire"              # "pipewire" | "ofono"
+answer_incoming = false           # true: take a message when you let a call ring
+answer_after_seconds = 15         # how long it rings for you first
+# source = "bluez_input...."      # only if auto-detected call audio is wrong
+# sink = "bluez_output...."
+
+# Used when your phone is out of Bluetooth range: the bot registers directly
+# with a SIP trunk and shows your mobile number. VoIP.ms shown; any trunk works.
 [sip]
 domain = "seattle.voip.ms"        # pick the VoIP.ms server closest to you
 user = "123456_agent"             # a VoIP.ms sub-account for the agent
-caller_id = "+14155550100"        # set the same number as the sub-account's caller ID in the portal
+caller_id = "+14155550100"        # your mobile, verified as the sub-account's caller ID in the portal
 transport = "udp"                 # "tls" if your trunk supports it
 reg_interval = 240                # 0 = trunk mode (IP-authenticated, no REGISTER)
 
@@ -41,4 +52,5 @@ stt = "moonshine"           # free, CPU, local.     Paid option: "deepgram"
 tts = "pocket_tts"          # free, CPU, local.     Paid option: "elevenlabs"
 llm = "anthropic"           # Claude Haiku 5.5, about 0.1 cent per call minute.  Local option: "ollama"
 llm_model = "claude-haiku-5-5"
-telephony = "sip"           # "sip" (default) | "twilio" (optional) | "mock" (forced unless real calls are enabled)
+telephony = "auto"          # "auto": your phone over Bluetooth when connected, else SIP (default)
+                            # "bluetooth" | "sip" | "twilio" | "mock" (forced unless real calls are enabled)
