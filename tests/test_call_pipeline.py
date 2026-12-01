@@ -192,3 +192,55 @@ async def test_nothing_spoken_after_closing(state):
     lines = spoken(down)
     assert lines[-1] == state.disclosures.closing()
     assert "Sure!" not in lines
+
+
+class AnsweredGuard(InboundGuard):
+    """InboundGuard that treats pipeline start as "the far end answered"."""
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        from pipecat.frames.frames import StartFrame
+
+        if isinstance(frame, StartFrame):
+            self.start_opening_timer()
+
+
+async def test_merge_mode_waits_for_the_owner_then_discloses(state, monkeypatch):
+    from pipecat.audio.dtmf.types import KeypadEntry
+    from pipecat.frames.frames import InputDTMFFrame
+    from pipecat.tests.utils import SleepFrame
+
+    from pa_voice.pipeline import guards
+
+    monkeypatch.setattr(guards, "MERGE_WAIT_SECONDS", 30)
+    state.merge_number = TO
+    llm = ScriptedLLM(["Thanks, I'd like to move the appointment to Friday."], state)
+    pipe = Pipeline([AnsweredGuard(state, opening_wait_seconds=0), llm, OutboundGuard(state)])
+    down, _ = await run_test(pipe, frames_to_send=[
+        SleepFrame(sleep=0.05),
+        said("okay hang on, my card number is 4111 1111 1111 1111"),  # the owner, before the merge
+        SleepFrame(sleep=0.05),
+        InputDTMFFrame(button=KeypadEntry.POUND),
+        SleepFrame(sleep=0.05),
+        said("Hello, Dr. Lee's office, how can I help you today?"),
+    ])
+    lines = spoken(down)
+    assert lines[0].startswith("Hi Mimi, it's your AI assistant") and "Add Call" in lines[0]
+    assert "2, 1, 2" in lines[0] or "212" in lines[0]
+    assert "AI assistant calling on behalf of" in lines[1]  # full disclosure once merged
+    assert llm.seen == ["Hello, Dr. Lee's office, how can I help you today?"]  # owner talk never reached it
+    assert state.merged and any(e["kind"] == "merged" for e in state.store.events("call_test"))
+
+
+async def test_merge_mode_gives_up_after_the_wait(state, monkeypatch):
+    from pipecat.tests.utils import SleepFrame
+
+    from pa_voice.pipeline import guards
+
+    monkeypatch.setattr(guards, "MERGE_WAIT_SECONDS", 0.01)
+    state.merge_number = TO
+    pipe = Pipeline([AnsweredGuard(state, opening_wait_seconds=0), ScriptedLLM([], state), OutboundGuard(state)])
+    down, _ = await run_test(pipe, frames_to_send=[SleepFrame(sleep=0.1)], expected_down_frames=None)
+    lines = spoken(down)
+    assert "hanging up" in lines[-1]
+    assert any(isinstance(f, EndWorkerFrame) for f in down)

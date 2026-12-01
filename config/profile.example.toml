@@ -32,6 +32,26 @@ user = "123456_agent"             # a VoIP.ms sub-account for the agent
 caller_id = "+14155550100"        # your mobile, verified as the sub-account's caller ID in the portal
 transport = "udp"                 # "tls" if your trunk supports it
 reg_interval = 240                # 0 = trunk mode (IP-authenticated, no REGISTER)
+answer_incoming = false           # true: answer calls your carrier forwards to this account's number
+
+# More lines, picked per call with "line": "<name>". Every number must be in
+# [caller_id] verified.
+#
+# Forward-and-merge: the agent rings your phone over the "sip" line; you tap
+# Add call, dial the business, tap Merge, then press # (or say "go ahead").
+# The business sees your own number. Works on any phone, no app, no root.
+# [[lines]]
+# name = "merge"
+# kind = "merge"
+# number = "+14155550100"         # your mobile: your phone places the call
+# via = "sip"
+#
+# A spare phone with a Tello SIM that stays next to this box:
+# [[lines]]
+# name = "tello"
+# kind = "bluetooth"
+# number = "+14155550111"
+# address = "11:22:33:44:55:66"
 
 # One locked voice. Read once at call start; the guards drop any mid-call change.
 # Default: Pocket TTS, free and CPU-only, cloned from a WAV of your voice.

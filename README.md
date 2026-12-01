@@ -11,7 +11,7 @@ Follows the design docs: *PA Voice Agent: Architecture v1* and *Calling safety l
 
 | Slot | Default | Cost | Optional swap |
 |---|---|---|---|
-| Telephony | `auto`: **your own phone over Bluetooth** (the box is its hands-free kit, so calls use your SIM and number) when it's in range; otherwise Pipecat's native SIP transport (baresip) with a cheap trunk showing your mobile number. More lines (a spare phone with a Tello SIM, a rooted Android gateway) can be picked per call. See [docs/phone-lines.md](docs/phone-lines.md) | Bluetooth free; SIP about $0.01/min out, about $1/mo for a DID | Twilio (`telephony = "twilio"`) |
+| Telephony | `auto`: **your own phone over Bluetooth** (the box is its hands-free kit, so calls use your SIM and number) when it's in range; otherwise Pipecat's native SIP transport (baresip) with a cheap trunk showing your mobile number. More lines can be picked per call: **forward-and-merge** (the agent rings you, you merge in the business with your phone's own buttons, so they see your number), a spare phone with a Tello SIM, a rooted Android gateway. Missed calls forwarded by your carrier are answered with a fixed AI greeting. See [docs/phone-lines.md](docs/phone-lines.md) | Bluetooth free; SIP about $0.01/min out, about $1/mo for a DID | Twilio (`telephony = "twilio"`) |
 | Speech to text | Moonshine, local ONNX on the CPU (MIT) | free | Whisper (GPU), Deepgram |
 | Cloned voice | Kyutai Pocket TTS, CPU-only, cloned from a 10-30 s WAV of your voice | free | XTTS-v2 (GPU), ElevenLabs |
 | LLM | Claude Haiku 5.5 | about $0.001 per call minute | Ollama (needs a GPU) |
@@ -109,7 +109,7 @@ src/pa_voice/
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]" --extra-index-url https://download.pytorch.org/whl/cpu   # CPU-only torch
-pytest                                   # 123 tests (122 run, 1 needs local models), no accounts needed (PA_VOICE_TEST_LOCAL_MODELS=1 also loads the local models)
+pytest                                   # 131 tests (130 run, 1 needs local models), no accounts needed (PA_VOICE_TEST_LOCAL_MODELS=1 also loads the local models)
 
 pa-voice check +12125551234 --purpose "reschedule my dentist appointment" --consent business_line
 pa-voice call  +12125551234 --purpose "reschedule my dentist appointment" --consent business_line   # mock dialer

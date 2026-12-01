@@ -294,6 +294,12 @@ number = "+14155550111"
 address = "11:22:33:44:55:66"
 
 [[lines]]
+name = "merge"
+kind = "merge"
+number = "+14155550100"
+via = "sip"
+
+[[lines]]
 name = "office"
 kind = "sip"
 number = "+14155550100"
@@ -320,6 +326,7 @@ def test_lines_from_profile(multi_profile):
         ("phone", "bluetooth", "+14155550100"),
         ("sip", "sip", "+14155550100"),
         ("tello", "bluetooth", "+14155550111"),
+        ("merge", "merge", "+14155550100"),
         ("office", "sip", "+14155550100"),
     ]
     assert multi_profile.line("office").sip.caller_id == "+14155550100"
@@ -363,4 +370,46 @@ async def test_auto_prefers_your_phone_then_sip(multi_profile, policy, store):
     ln, why = await lines.pick("tello", "+14155550111")
     assert ln is None and "not connected" in why
     status = await lines.status()
-    assert {s["name"]: s["ready"] for s in status} == {"phone": False, "sip": True, "tello": False, "office": True}
+    assert {s["name"]: s["ready"] for s in status} == {"phone": False, "sip": True, "tello": False, "merge": True,
+                                                         "office": True}
+
+
+async def test_merge_line_only_when_asked(multi_profile, policy, store):
+    from pa_voice.dialers import MockDialer
+    from pa_voice.server import Lines
+    from pa_voice.service import CallService
+
+    lines = Lines(CallService(multi_profile, policy, store, MockDialer(), clock=lambda: NOON))
+    for phone in lines.phones.values():
+        async def nope():
+            return False
+        phone.available = nope
+    mine = multi_profile.owner.mobile_number
+    assert (await lines.pick("auto", mine))[0].kind == "sip"  # never merge automatically
+    assert (await lines.pick("merge", mine))[0].kind == "merge"
+
+
+@pytest.mark.parametrize("bad,match", [
+    ('[[lines]]\nname = "m"\nkind = "merge"\nnumber = "+14155550111"\nvia = "sip"\n', "your phone places"),
+    ('[[lines]]\nname = "m"\nkind = "merge"\nnumber = "+14155550100"\nvia = "phone"\n', "via must name a sip"),
+])
+def test_merge_line_validation(tmp_path, monkeypatch, bad, match):
+    from pa_voice.config import ROOT, load_profile
+
+    text = (ROOT / "config/profile.example.toml").read_text()
+    text = text.replace('verified = ["+14155550100"]', 'verified = ["+14155550100", "+14155550111"]')
+    f = tmp_path / "p.toml"
+    f.write_text(text + bad)
+    with pytest.raises(ValueError, match=match):
+        load_profile(f)
+
+
+@pytest.mark.parametrize("uri,number", [
+    ("sip:+13105550123@voip.ms", "+13105550123"),
+    ("<sip:13105550123@1.2.3.4>", "+13105550123"),
+    ("sip:anonymous@anonymous.invalid", ""),
+])
+def test_number_from_forwarded_call(uri, number):
+    from pa_voice.server import _number_from_sip
+
+    assert _number_from_sip(uri) == number
