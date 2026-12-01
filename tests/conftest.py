@@ -6,11 +6,11 @@ import pytest
 os.environ.setdefault("PA_VOICE_NO_APP", "1")
 os.environ.pop("PA_VOICE_ALLOW_REAL_CALLS", None)
 
-from pa_voice.config import load_policy, load_profile  # noqa: E402
-from pa_voice.dialers import MockDialer  # noqa: E402
-from pa_voice.safety.disclosure import Disclosures  # noqa: E402
-from pa_voice.service import CallService  # noqa: E402
-from pa_voice.store import Store  # noqa: E402
+from pa_voice.config import load_policy, load_profile
+from pa_voice.dialers import MockDialer
+from pa_voice.safety.disclosure import Disclosures
+from pa_voice.service import CallService
+from pa_voice.store import Store
 
 # 2026-12-01 18:00 UTC = 1 PM Eastern, 10 AM Pacific, 8 AM Hawaii: open everywhere.
 NOON = datetime(2026, 12, 1, 18, 0, tzinfo=UTC)

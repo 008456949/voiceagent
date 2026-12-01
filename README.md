@@ -4,19 +4,48 @@ An outbound phone call in your cloned voice, behind a pre-dial safety gate,
 with fixed AI-assistant disclosures, a sensitive-data filter and a call log.
 Runs with no accounts: calls go to a mock dialer until you turn real calls on.
 
-Follows the design docs: *PA Voice Agent: Architecture v1* and *Calling safety layer spec v1*.
+Follows the design docs: *PA Voice Agent: Architecture v1* and *Calling safety layer spec v1*
+(copies in `docs/`).
+
+## Default stack: free and self-hosted
+
+| Slot | Default | Cost | Optional swap |
+|---|---|---|---|
+| Telephony | Pipecat's native SIP transport (baresip). The bot registers as a SIP phone with a cheap trunk (VoIP.ms shown, Telnyx works). No Twilio, no PBX, no media server | about $0.01/min out, about $1/mo for a DID | Twilio (`telephony = "twilio"`) |
+| Speech to text | Moonshine, local ONNX on the CPU (MIT) | free | Whisper (GPU), Deepgram |
+| Cloned voice | Kyutai Pocket TTS, CPU-only, cloned from a 10-30 s WAV of your voice | free | ElevenLabs |
+| LLM | Claude Haiku 5.5 | about $0.001 per call minute | Ollama (needs a GPU) |
+
+Rough monthly cost for 20 ten-minute calls (200 minutes):
+
+| Stack | Per month |
+|---|---|
+| Twilio + Deepgram + ElevenLabs + Haiku | about $42-145 |
+| SIP trunk + Moonshine + Pocket TTS + Haiku, on a home machine | about $3-5 |
+| Same, on a small VPS | about $13-25 |
+
+Asterisk/FreeSWITCH, LiveKit SIP and jambonz/Fonoster were considered; for one user at low volume
+they add a server to run without saving money. LiveKit stays the fallback if Pipecat's SIP
+transport falls short.
+
+Caveats: VoIP.ms asks for written authorization before AI or autodialer traffic. A mobile number
+presented through a different carrier usually gets B or C STIR/SHAKEN attestation, so some calls
+may show a spam label. Pocket TTS clone quality varies; ElevenLabs is the paid upgrade.
+Over SIP the bot can only present the trunk account's caller ID, and the gate refuses any other.
+Recording over SIP needs local capture, which is not wired yet.
 
 ## Built on, not from scratch
 
 | Need | Reused | What we wrote |
 |---|---|---|
-| Real-time voice loop, barge-in, VAD, turn-taking | **Pipecat 1.17** (BSD-2). `pipeline/bot.py` started as Pipecat's own CLI scaffold (`pipecat init --bot-type telephony -t twilio -m cascade --stt deepgram_stt --llm anthropic_llm --tts elevenlabs_tts`) and was changed in place | Two guard processors around the LLM |
-| Twilio media streams (mu-law, DTMF, hang-up) | Pipecat `TwilioFrameSerializer` + `parse_telephony_websocket` | Reject streams for calls the gate never approved |
-| STT / voice clone / LLM | Pipecat's Deepgram, ElevenLabs and Anthropic services | `providers.py`: one-line swap per slot |
+| Real-time voice loop, barge-in, VAD, turn-taking | **Pipecat 1.17** (BSD-2). `pipeline/bot.py` started as Pipecat's own CLI scaffold and was changed in place | Two guard processors around the LLM |
+| SIP calling (register, dial, RTP audio) | Pipecat `SIPTransport` / `SIPConnection` (baresip) | `server.make_sip_transport`, `dialers.SipDialer` |
+| Twilio media streams (optional) | Pipecat `TwilioFrameSerializer` + `parse_telephony_websocket` | Reject streams for calls the gate never approved |
+| STT / voice clone / LLM | Pipecat's Moonshine, Pocket TTS, Anthropic, Ollama, Deepgram and ElevenLabs services | `providers.py`: one-word swap per slot |
 | Uninterruptible disclosure lines | Pipecat `TTSSpeakFrame(interruptible=False)` | Fixed templates in `safety/disclosure.py` |
 | Graceful hang-up after the closing line | Pipecat `EndWorkerFrame` | `end_call` tool |
 | E.164, number types, emergency and short codes, time zones | **Google libphonenumber** (`phonenumbers`) | Policy classes in `policy/numbers.py` |
-| Placing the call | **Twilio Python SDK** (`calls.create` + `<Connect><Stream>`) | `dialers.py` |
+| Placing the call | SIP dial-out, or the **Twilio Python SDK** (`calls.create` + `<Connect><Stream>`) | `dialers.py` |
 | Testing frame flow without a call | Pipecat `pipecat.tests.utils.run_test` | Simulated calls in `tests/test_call_pipeline.py` |
 
 Also considered: **LiveKit Agents** (strong, but SIP trunk + WebRTC rooms is more setup than v1 needs; it stays the fallback runtime), hosted platforms like **Vapi / Retell / Bland** (fast, but closed, per-minute markup, and the safety gate would live outside your code).
@@ -34,7 +63,7 @@ src/pa_voice/
   pipeline/guards.py        InboundGuard / OutboundGuard (Pipecat FrameProcessors)
   pipeline/bot.py           the per-call pipeline (from the Pipecat scaffold)
   providers.py              swappable STT / TTS / LLM
-  dialers.py                MockDialer (default), TwilioDialer
+  dialers.py                SipDialer (default for real calls), TwilioDialer, MockDialer
   service.py                control plane: gate -> approval -> dial; REST/CLI/MCP all call this
   server.py                 FastAPI: POST /calls, POST /approvals/{id}, GET /calls/{id}, WS /ws
   store.py                  SQLite: do-not-call list + append-only call log
@@ -47,8 +76,8 @@ src/pa_voice/
    non-solicitation purpose, then daily and per-number limits. Hard blocks can't be overridden.
    Soft ones (international, missing consent basis, expected call outside the window) wait for
    the owner token at `POST /approvals/{id}`; an agent's API key can't approve.
-2. The dialer places the call from your verified mobile number. Media streams to `/ws`, which
-   only accepts streams for gate-approved calls.
+2. The dialer places the call from your verified mobile number: over SIP the bot dials out through
+   the trunk; with Twilio, media streams to `/ws`, which only accepts gate-approved calls.
 3. When they answer ("Hello?"), or after 3 s of silence, the fixed opening plays: who it's for,
    that it's an AI and not you, that the call is recorded, and why it's calling.
 4. Asked "are you a real person / is this Mimi?" it plays the fixed answer. If the LLM ever writes
@@ -64,17 +93,24 @@ src/pa_voice/
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
-pytest                                   # 104 tests, no accounts needed
+pip install -e ".[dev]" --extra-index-url https://download.pytorch.org/whl/cpu   # CPU-only torch
+pytest                                   # 107 tests, no accounts needed (PA_VOICE_TEST_LOCAL_MODELS=1 also loads the local models)
 
 pa-voice check +12125551234 --purpose "reschedule my dentist appointment" --consent business_line
 pa-voice call  +12125551234 --purpose "reschedule my dentist appointment" --consent business_line   # mock dialer
 uvicorn pa_voice.server:app --port 7860
 ```
 
-Real calls need all of: `PA_VOICE_ALLOW_REAL_CALLS=1`, `telephony = "twilio"` in `config/profile.toml`,
-the keys in `.env.example`, your mobile verified as a Twilio caller ID, a cloned voice id, and a public
-`wss://` URL for `/ws` (ngrok in dev).
+Real calls over SIP (the default) need all of:
+
+1. `PA_VOICE_ALLOW_REAL_CALLS=1` and `SIP_PASS` in `.env`, plus `ANTHROPIC_API_KEY`.
+2. A VoIP.ms account (or another SIP trunk) with a sub-account for the agent. Verify your mobile
+   as its CallerID in the portal and put the same number in `[sip] caller_id` and `[caller_id] verified`.
+3. A 10-30 s WAV of your own voice at `voice/mimi_reference.wav` (your consent on file; not committed).
+4. A machine that stays on while calls run. No public URL is needed: the bot registers outbound.
+
+Twilio instead: `telephony = "twilio"`, the Twilio keys, your mobile verified as a Twilio caller ID,
+and a public `wss://` URL for `/ws`.
 
 ## Guesses to confirm (from the docs' open questions)
 

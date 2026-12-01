@@ -152,6 +152,9 @@ class PreDialGate:
 
         # 6. Caller ID and purpose
         caller_id = req.caller_id or self.profile.default_caller_id
+        if caller_id != self.profile.default_caller_id and self.profile.services.telephony == "sip":
+            checks.append(CheckResult("caller_id", False, detail="the SIP account can only present its own caller ID"))
+            return result(Decision.REFUSE, info)
         if caller_id not in self.profile.verified_caller_ids:
             checks.append(CheckResult("caller_id", False, detail=f"{caller_id} is not a verified number you own"))
             return result(Decision.REFUSE, info)

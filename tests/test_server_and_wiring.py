@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -84,23 +86,88 @@ def test_twiml_escapes_values():
     assert params == {"call_id": 'c"1<', "to_number": "+1", "from_number": "+2"}
 
 
-def test_pipeline_builds_with_real_pipecat_services(monkeypatch, profile, policy, state=None):
-    """Constructs Deepgram, Claude and ElevenLabs services (no network) and the full pipeline."""
-    from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPIWebsocketTransport
+def _build(profile, policy):
+    from pipecat.transports.websocket.fastapi import (
+        FastAPIWebsocketParams,
+        FastAPIWebsocketTransport,
+    )
 
     from pa_voice.pipeline.bot import Brief, build_pipeline
     from pa_voice.pipeline.guards import CallState
     from pa_voice.safety.disclosure import Disclosures
     from pa_voice.store import Store
 
-    for k in ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY"):
-        monkeypatch.setenv(k, "test")
-
     class FakeWS:  # never touched while building
         pass
 
     transport = FastAPIWebsocketTransport(websocket=FakeWS(), params=FastAPIWebsocketParams())
     st = CallState("c1", "+12125551234", profile.owner, Disclosures(profile.owner, "x"), Store())
-    pipeline, inbound = build_pipeline(transport, state=st, profile=profile, policy=policy, brief=Brief("x"))
-    names = [type(p).__name__ for p in pipeline.processors]
-    assert names.index("InboundGuard") < names.index("AnthropicLLMService") < names.index("OutboundGuard") < names.index("ElevenLabsTTSService")
+    pipeline, _inbound = build_pipeline(
+        transport, state=st, profile=profile, policy=policy, brief=Brief("x")
+    )
+    return [type(p).__name__ for p in pipeline.processors]
+
+
+def test_pipeline_builds_with_paid_pipecat_services(monkeypatch, profile, policy):
+    """Constructs Deepgram, Claude and ElevenLabs services (no network) and the full pipeline."""
+    from dataclasses import replace
+
+    for k in ("DEEPGRAM_API_KEY", "ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY"):
+        monkeypatch.setenv(k, "test")
+    paid = replace(
+        profile,
+        services=replace(profile.services, stt="deepgram", tts="elevenlabs"),
+        voice=replace(profile.voice, provider="elevenlabs", voice_id="test-voice"),
+    )
+    names = _build(paid, policy)
+    order = ["DeepgramSTTService", "InboundGuard", "AnthropicLLMService", "OutboundGuard",
+             "ElevenLabsTTSService"]
+    assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
+
+
+@pytest.mark.skipif(
+    os.getenv("PA_VOICE_TEST_LOCAL_MODELS") != "1",
+    reason="loads Moonshine and Pocket TTS models; set PA_VOICE_TEST_LOCAL_MODELS=1",
+)
+def test_pipeline_builds_with_free_local_services(monkeypatch, profile, policy, tmp_path):
+    """The default stack: Moonshine STT, Claude, Pocket TTS cloned from a WAV."""
+    import wave
+    from dataclasses import replace
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    wav = tmp_path / "voice.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(b"\0\0" * 24000)
+    local = replace(profile, voice=replace(profile.voice, voice_id=str(wav)))
+    assert local.services.stt == "moonshine" and local.services.tts == "pocket_tts"
+    names = _build(local, policy)
+    order = ["MoonshineSTTService", "InboundGuard", "AnthropicLLMService", "OutboundGuard",
+             "PocketTTSService"]
+    assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
+
+
+async def test_sip_dialer_launches_the_call_pipeline(monkeypatch):
+    import asyncio
+
+    from pa_voice.dialers import SipDialer, make_dialer
+
+    launched = []
+
+    async def launch(call_id):
+        launched.append(call_id)
+
+    monkeypatch.delenv("PA_VOICE_ALLOW_REAL_CALLS", raising=False)
+    with pytest.raises(RuntimeError):
+        make_dialer("sip", launch)
+    monkeypatch.setenv("PA_VOICE_ALLOW_REAL_CALLS", "1")
+    with pytest.raises(RuntimeError):
+        make_dialer("sip")  # SIP runs inside the server
+    d = make_dialer("sip", launch)
+    assert isinstance(d, SipDialer)
+    r = d.dial("+12125551234", "+14155550100", "c1", record=True)
+    assert r.provider_call_id == "sip:c1"
+    await asyncio.wait_for(d.tasks["c1"], 1)
+    assert launched == ["c1"]

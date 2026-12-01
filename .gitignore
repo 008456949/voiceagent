@@ -220,3 +220,11 @@ __marimo__/
 *.debug.log
 
 # Node.js (client/)
+
+# Project: never commit secrets, voice samples, the owner profile or call logs.
+.env
+config/profile.toml
+voice/
+*.wav
+*.db
+*.db-*

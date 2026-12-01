@@ -1,9 +1,10 @@
 """HTTP + websocket server.
 
-POST /calls                 place a call (agent API key); runs the pre-dial gate
+POST /calls                 place a call (agent API key); runs the pre-dial gate,
+                            then dials over SIP (default) or Twilio (optional)
 POST /approvals/{id}        owner approves a soft-blocked call (owner token)
 GET  /calls/{id}            the call log record
-WS   /ws                    Twilio media stream for an approved call
+WS   /ws                    Twilio media stream for an approved call (Twilio only)
 
 Run:  uvicorn pa_voice.server:app --port 7860
 """
@@ -19,7 +20,7 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 from pa_voice.config import load_policy, load_profile
-from pa_voice.dialers import make_dialer
+from pa_voice.dialers import MockDialer, make_dialer
 from pa_voice.pipeline.bot import Brief
 from pa_voice.policy.gate import DialRequest
 from pa_voice.safety.disclosure import Disclosures
@@ -61,6 +62,57 @@ class ApprovalIn(BaseModel):
     reason: str = ""
 
 
+def call_state(service: CallService, call):
+    from pa_voice.pipeline.guards import CallState
+
+    return CallState(
+        call_id=call.call_id,
+        to_e164=call.e164,
+        owner=service.profile.owner,
+        disclosures=Disclosures(service.profile.owner, call.brief.purpose, service.policy.record_calls),
+        store=service.store,
+        secrets=service.secrets,
+        safe_values=tuple(call.brief.safe_values),
+    )
+
+
+def make_sip_transport(sip):
+    """Pipecat's native SIP endpoint, registered with the trunk account."""
+    from pipecat.transports.sip.connection import SIPConnection
+    from pipecat.transports.sip.transport import SIPParams, SIPTransport
+
+    connection = SIPConnection(
+        user=sip.user,
+        domain=sip.domain,
+        password=os.environ["SIP_PASS"],
+        transport=sip.transport,
+        reg_interval=sip.reg_interval,
+        audio_codecs=("PCMU/8000/1", "PCMA/8000/1"),
+    )
+    return SIPTransport(
+        connection,
+        SIPParams(audio_in_enabled=True, audio_out_enabled=True, auto_answer=False, trunk=sip.domain),
+    )
+
+
+async def run_sip_call(service: CallService, call_id: str) -> None:
+    from pa_voice.pipeline.bot import run_bot
+
+    call = service.active[call_id]
+    if service.profile.sip is None:
+        service.store.log(call_id, "outcome", outcome="failed", error="no [sip] account in profile")
+        return
+    try:
+        transport = make_sip_transport(service.profile.sip)
+        await run_bot(transport, state=call_state(service, call), profile=service.profile,
+                      policy=service.policy, brief=call.brief, dial_out=call.e164)
+    except Exception as e:  # noqa: BLE001 - never leave a half-open call unlogged
+        logger.exception(f"SIP call {call_id} failed")
+        service.store.log(call_id, "outcome", outcome="failed", error=str(e))
+    finally:
+        service.active.pop(call_id, None)
+
+
 def create_app(service: CallService | None = None) -> FastAPI:
     if service is None:
         profile, policy = load_profile(), load_policy()
@@ -68,14 +120,15 @@ def create_app(service: CallService | None = None) -> FastAPI:
             profile=profile,
             policy=policy,
             store=Store(os.getenv("PA_VOICE_DB", "pa_voice.db")),
-            dialer=make_dialer(profile.services.telephony),
+            dialer=MockDialer(),
             secrets=tuple(s for s in os.getenv("PA_VOICE_SECRETS", "").split(",") if s),
         )
+        service.dialer = make_dialer(profile.services.telephony, launch=lambda cid: run_sip_call(service, cid))
     app = FastAPI(title="PA voice agent")
     app.state.service = service
 
     @app.post("/calls", dependencies=[Depends(agent_auth)])
-    def place_call(body: CallIn):
+    async def place_call(body: CallIn):
         req = DialRequest(
             to=body.to,
             purpose=body.purpose,
@@ -95,7 +148,7 @@ def create_app(service: CallService | None = None) -> FastAPI:
         }
 
     @app.post("/approvals/{approval_id}", dependencies=[Depends(owner_auth)])
-    def approve(approval_id: str, body: ApprovalIn):
+    async def approve(approval_id: str, body: ApprovalIn):
         if approval_id not in service.pending:
             raise HTTPException(404, "no such pending call")
         p = service.approve(approval_id, body.approved_by, body.reason)
@@ -112,10 +165,12 @@ def create_app(service: CallService | None = None) -> FastAPI:
     async def media_stream(websocket: WebSocket):
         from pipecat.runner.utils import parse_telephony_websocket
         from pipecat.serializers.twilio import TwilioFrameSerializer
-        from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPIWebsocketTransport
+        from pipecat.transports.websocket.fastapi import (
+            FastAPIWebsocketParams,
+            FastAPIWebsocketTransport,
+        )
 
         from pa_voice.pipeline.bot import run_bot
-        from pa_voice.pipeline.guards import CallState
 
         await websocket.accept()
         transport_type, call_data = await parse_telephony_websocket(websocket)
@@ -140,17 +195,9 @@ def create_app(service: CallService | None = None) -> FastAPI:
                 ),
             ),
         )
-        state = CallState(
-            call_id=call.call_id,
-            to_e164=call.e164,
-            owner=service.profile.owner,
-            disclosures=Disclosures(service.profile.owner, call.brief.purpose, service.policy.record_calls),
-            store=service.store,
-            secrets=service.secrets,
-            safe_values=tuple(call.brief.safe_values),
-        )
         try:
-            await run_bot(transport, state=state, profile=service.profile, policy=service.policy, brief=call.brief)
+            await run_bot(transport, state=call_state(service, call), profile=service.profile,
+                          policy=service.policy, brief=call.brief)
         finally:
             service.active.pop(call.call_id, None)
 

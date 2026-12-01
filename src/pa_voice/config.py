@@ -37,11 +37,27 @@ class Owner:
 
 @dataclass(frozen=True)
 class Services:
-    stt: str = "deepgram"
+    stt: str = "moonshine"
     llm: str = "anthropic"
-    tts: str = "elevenlabs"
+    tts: str = "pocket_tts"
     llm_model: str = "claude-haiku-5-5"
     telephony: str = "mock"
+
+
+@dataclass(frozen=True)
+class SipAccount:
+    """A SIP trunk account the bot registers with (VoIP.ms, Telnyx, ...).
+
+    The password comes from SIP_PASS in the environment. The caller ID is
+    whatever the trunk presents for this account; set it to your verified
+    mobile in the trunk's portal and list it here so the gate can check it.
+    """
+
+    domain: str
+    user: str
+    caller_id: str
+    transport: str = "udp"
+    reg_interval: int = 240
 
 
 @dataclass(frozen=True)
@@ -50,9 +66,13 @@ class Profile:
     verified_caller_ids: tuple[str, ...]
     voice: VoiceProfile
     services: Services
+    sip: SipAccount | None = None
 
     @property
     def default_caller_id(self) -> str:
+        # Over SIP the trunk account decides the caller ID, so that's the one we use.
+        if self.services.telephony == "sip" and self.sip:
+            return self.sip.caller_id
         return self.verified_caller_ids[0]
 
 
@@ -118,6 +138,7 @@ def load_profile(path: Path | None = None) -> Profile:
     telephony = services.get("telephony", "mock")
     if os.getenv("PA_VOICE_ALLOW_REAL_CALLS") != "1":
         telephony = "mock"
+    sip = SipAccount(**d["sip"]) if "sip" in d else None
     return Profile(
         owner=Owner(
             full_name=o["full_name"],
@@ -129,4 +150,5 @@ def load_profile(path: Path | None = None) -> Profile:
         verified_caller_ids=tuple(d["caller_id"]["verified"]),
         voice=VoiceProfile(**d["voice"]),
         services=Services(**{**services, "telephony": telephony}),
+        sip=sip,
     )

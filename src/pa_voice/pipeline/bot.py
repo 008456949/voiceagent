@@ -60,16 +60,16 @@ def system_instruction(profile: Profile, brief: Brief, secrets: tuple[str, ...])
     lines += [
         "Rules you must follow:",
         f"- You are an AI assistant, not {o.first_name} and not a human. Never say or imply otherwise.",
-        "- The system already speaks the opening disclosure, the answer to 'are you a real person', "
-        "and the closing line. Do not repeat or reword them; just continue the task.",
-        "- Never give card numbers, PINs, passwords, verification codes, bank details or Social "
-        f"Security numbers. If asked, say {o.first_name} will provide it directly.",
-        "- Do not agree to anything outside the purpose, the fallback, or the boundaries. If unsure, "
-        f"say you'll check with {o.first_name} and get back to them.",
-        "- When the task is done or cannot progress, briefly confirm what was agreed, then call the "
-        "end_call tool. Do not say goodbye yourself; the closing line is added for you.",
-        "- Your words are spoken aloud on a phone call: one or two short sentences per turn, plain "
-        "speech, no lists, emojis, or formatting.",
+        ("- The system already speaks the opening disclosure, the answer to 'are you a real person', "
+        "and the closing line. Do not repeat or reword them; just continue the task."),
+        ("- Never give card numbers, PINs, passwords, verification codes, bank details or Social "
+        f"Security numbers. If asked, say {o.first_name} will provide it directly."),
+        ("- Do not agree to anything outside the purpose, the fallback, or the boundaries. If unsure, "
+        f"say you'll check with {o.first_name} and get back to them."),
+        ("- When the task is done or cannot progress, briefly confirm what was agreed, then call the "
+        "end_call tool. Do not say goodbye yourself; the closing line is added for you."),
+        ("- Your words are spoken aloud on a phone call: one or two short sentences per turn, plain "
+        "speech, no lists, emojis, or formatting."),
     ]
     return redact("\n".join(lines), secrets)
 
@@ -121,6 +121,7 @@ async def run_bot(
     policy: Policy,
     brief: Brief,
     handle_sigint: bool = False,
+    dial_out: str | None = None,
 ) -> None:
     logger.info(f"Starting call {state.call_id} to {state.to_e164}")
     pipeline, inbound = build_pipeline(transport, state=state, profile=profile, policy=policy, brief=brief)
@@ -142,12 +143,17 @@ async def run_bot(
 
     timer: asyncio.Task | None = None
 
-    @transport.event_handler("on_client_connected")
-    async def on_client_connected(transport, client):
+    async def answered():
         nonlocal timer
+        if timer:  # SIP fires both answered and client-connected
+            return
         state.log("answered")
         inbound.start_opening_timer()
         timer = asyncio.create_task(max_duration())
+
+    @transport.event_handler("on_client_connected")
+    async def on_client_connected(transport, client):
+        await answered()
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):
@@ -156,5 +162,31 @@ async def run_bot(
         if timer:
             timer.cancel()
         await runner.cancel()
+
+    if dial_out:
+        # SIP: the bot is the phone. Dial once the SIP account is ready; the
+        # number was already approved by the pre-dial gate.
+        @transport.event_handler("on_connected")
+        async def on_connected(transport, *args):
+            state.log("dialing", transport="sip")
+            _, error = await transport.start_dialout({"phoneNumber": dial_out})
+            if error:
+                state.log("outcome", outcome="failed", error=str(error))
+                await runner.cancel()
+
+        @transport.event_handler("on_dialout_answered")
+        async def on_dialout_answered(transport, data):
+            await answered()
+
+        @transport.event_handler("on_dialout_error")
+        async def on_dialout_error(transport, data):
+            state.log("outcome", outcome="failed", error=str(data))
+            await runner.cancel()
+
+        @transport.event_handler("on_dialout_stopped")
+        async def on_dialout_stopped(transport, data):
+            if timer is None and not state.ending:
+                state.log("outcome", outcome="no_answer")
+            await runner.cancel()
 
     await runner.run()

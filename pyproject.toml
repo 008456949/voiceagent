@@ -4,11 +4,13 @@ version = "0.1.0"
 description = "Personal AI phone agent that calls in its owner's cloned voice, behind a pre-dial safety gate"
 requires-python = ">=3.11,<3.15"
 dependencies = [
-    # Voice runtime: Twilio serializer, Deepgram STT, ElevenLabs TTS, Claude, VAD, runner.
-    "pipecat-ai[anthropic,deepgram,elevenlabs,runner,silero,websocket]==1.17.0",
+    # Voice runtime. Defaults are free: native SIP (baresip), Moonshine STT and
+    # Pocket TTS on the CPU, Claude Haiku. Deepgram, ElevenLabs and the Twilio
+    # websocket stay installed as optional swaps.
+    "pipecat-ai[anthropic,deepgram,elevenlabs,moonshine,pocket-tts,runner,silero,sip,websocket]==1.17.0",
     # Google's libphonenumber: E.164, number types, emergency/short codes, time zones.
     "phonenumbers>=8.13",
-    # Places outbound calls (REST). Media flows over Pipecat's websocket transport.
+    # Optional Twilio dialer (REST). Not used by the default SIP stack.
     "twilio>=9.0",
     "fastapi>=0.110",
     "uvicorn>=0.29",

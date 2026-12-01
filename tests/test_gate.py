@@ -1,4 +1,4 @@
-from datetime import datetime, UTC
+from datetime import UTC, datetime
 
 import pytest
 
@@ -119,3 +119,20 @@ def test_rate_limits(service):
     p = service.place_call(req("+12125551234"))
     assert p.decision is Decision.REFUSE
     assert "per-number" in p.reasons[0]
+
+
+def test_sip_only_presents_the_trunk_caller_id(policy, profile, store):
+    from dataclasses import replace
+
+    sip_profile = replace(
+        profile,
+        services=replace(profile.services, telephony="sip"),
+        verified_caller_ids=(*profile.verified_caller_ids, "+13105550199"),
+    )
+    assert sip_profile.default_caller_id == profile.sip.caller_id
+    ok = gate(policy, sip_profile, store).check(req("+12125551234"))
+    assert ok.decision is Decision.ALLOW
+    # Verified, but not the trunk account's identity: SIP can't present it.
+    g = gate(policy, sip_profile, store).check(req("+12125551234", caller_id="+13105550199"))
+    assert g.decision is Decision.REFUSE
+    assert "SIP" in g.reasons[0]

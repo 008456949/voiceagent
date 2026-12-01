@@ -1,16 +1,19 @@
-"""Telephony dialers: start an outbound call that streams audio to our bot.
+"""Telephony dialers: start an approved outbound call.
 
-Media goes over Pipecat's websocket transport, which already has serializers
-for Twilio, Telnyx, Plivo and Exotel. A dialer only has to ask the provider to
-place the call and point its media stream at our /ws endpoint.
+- SipDialer (default for real calls): the bot itself is a SIP phone, using
+  Pipecat's native SIP transport (baresip), registered with a cheap SIP trunk
+  such as VoIP.ms or Telnyx. No Twilio, no PBX, no media server.
+- TwilioDialer (optional): Twilio places the call and streams media to /ws.
+- MockDialer: records the request. Used whenever real calls are not enabled.
 
-The mock dialer is the default. The Twilio dialer is used only when
-PA_VOICE_ALLOW_REAL_CALLS=1 is set and the profile says telephony = "twilio".
+Real dialers need PA_VOICE_ALLOW_REAL_CALLS=1.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 from xml.sax.saxutils import quoteattr
@@ -74,9 +77,31 @@ class TwilioDialer:
         return DialResult("twilio", call.sid)
 
 
-def make_dialer(kind: str) -> Dialer:
-    if kind == "twilio":
+class SipDialer:
+    """Starts the call's pipeline, which registers and dials over SIP.
+
+    `launch(call_id)` is supplied by the server: it builds the SIP transport and
+    runs the bot. Must be called from the event loop (the async /calls route).
+    """
+
+    name = "sip"
+
+    def __init__(self, launch: Callable[[str], Awaitable[None]]):
+        self.launch = launch
+        self.tasks: dict[str, asyncio.Task] = {}
+
+    def dial(self, to: str, caller_id: str, call_id: str, record: bool) -> DialResult:
+        self.tasks[call_id] = asyncio.get_running_loop().create_task(self.launch(call_id))
+        return DialResult("sip", f"sip:{call_id}")
+
+
+def make_dialer(kind: str, launch: Callable[[str], Awaitable[None]] | None = None) -> Dialer:
+    if kind in ("twilio", "sip"):
         if os.getenv("PA_VOICE_ALLOW_REAL_CALLS") != "1":
             raise RuntimeError("Real calls are disabled. Set PA_VOICE_ALLOW_REAL_CALLS=1 to enable.")
-        return TwilioDialer()
+        if kind == "twilio":
+            return TwilioDialer()
+        if launch is None:
+            raise RuntimeError("SIP dialing runs inside the server (pa_voice.server).")
+        return SipDialer(launch)
     return MockDialer()
