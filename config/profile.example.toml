@@ -1,0 +1,44 @@
+# Owner profile. Copy to config/profile.toml and fill in.
+# Nothing secret goes here: API keys and the SIP password live in .env.
+
+[owner]
+full_name = "Mimi Example"        # spoken in the disclosure lines
+first_name = "Mimi"
+timezone = "America/Los_Angeles"  # GUESS until mimi confirms her state
+mobile_number = "+14155550100"    # your own mobile
+callback_number = "+14155550100"  # read out in the closing line and voicemail
+
+[caller_id]
+# Only numbers you own and have verified with the trunk. Anything else is
+# refused (Truth in Caller ID Act). The first entry is the default.
+verified = ["+14155550100"]
+
+# Default telephony: the bot registers directly with a SIP trunk. No Twilio,
+# no PBX or media server to run. VoIP.ms shown; any SIP trunk works.
+[sip]
+domain = "seattle.voip.ms"        # pick the VoIP.ms server closest to you
+user = "123456_agent"             # a VoIP.ms sub-account for the agent
+caller_id = "+14155550100"        # set the same number as the sub-account's caller ID in the portal
+transport = "udp"                 # "tls" if your trunk supports it
+reg_interval = 240                # 0 = trunk mode (IP-authenticated, no REGISTER)
+
+# One locked voice. Read once at call start; the guards drop any mid-call change.
+# Default: Pocket TTS, free and CPU-only, cloned from a WAV of your voice.
+[voice]
+provider = "pocket_tts"
+voice_id = "voice/mimi_reference.wav"   # 10-30 s of clean speech, your consent on file
+model = ""
+stability = 0.5
+similarity_boost = 0.8
+# ElevenLabs instead (paid, best quality):
+# provider = "elevenlabs"
+# voice_id = "your-cloned-voice-id"
+# model = "eleven_flash_v2_5"
+
+[services]
+# Swap a provider by changing one word (see src/pa_voice/providers.py).
+stt = "moonshine"           # free, CPU, local.     Paid option: "deepgram"
+tts = "pocket_tts"          # free, CPU, local.     Paid option: "elevenlabs"
+llm = "anthropic"           # Claude Haiku 5.5, about 0.1 cent per call minute.  Local option: "ollama"
+llm_model = "claude-haiku-5-5"
+telephony = "sip"           # "sip" (default) | "twilio" (optional) | "mock" (forced unless real calls are enabled)

@@ -1,0 +1,39 @@
+[project]
+name = "pa-voice-agent"
+version = "0.1.0"
+description = "Personal AI phone agent that calls in its owner's cloned voice, behind a pre-dial safety gate"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    # Voice runtime. Defaults are free: native SIP (baresip), Moonshine STT and
+    # Pocket TTS on the CPU, Claude Haiku. Deepgram, ElevenLabs and the Twilio
+    # websocket stay installed as optional swaps.
+    "pipecat-ai[anthropic,deepgram,elevenlabs,moonshine,pocket-tts,runner,silero,sip,websocket]==1.17.0",
+    # Google's libphonenumber: E.164, number types, emergency/short codes, time zones.
+    "phonenumbers>=8.13",
+    # Optional Twilio dialer (REST). Not used by the default SIP stack.
+    "twilio>=9.0",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "httpx>=0.27"]
+evals = ["pipecat-ai[evals]==1.17.0"]
+
+[project.scripts]
+pa-voice = "pa_voice.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
