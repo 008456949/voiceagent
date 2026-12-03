@@ -168,9 +168,10 @@ line (see `docs/phone-lines.md`).
   reader support.
 - Tests: 17 new, all offline (a fake SIM card, a fake gateway on a local port).
 
-Not built yet: answering inbound calls on the carrier line. Today the gateway
-rings your SIP app. The agent taking a call you let ring is the next step. It
-mirrors what the Bluetooth line already does.
+- Incoming calls: set `answer_incoming = true` on the carrier line and the
+  agent keeps a standing sign-in at the gateway and answers calls that reach
+  it, with the fixed AI greeting, and takes a message (the same code as the
+  SIP line). Whether your SIP app rings first is set in the gateway.
 
 ## Testing without the carrier first (lab)
 

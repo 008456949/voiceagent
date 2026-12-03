@@ -59,6 +59,7 @@ class SipAccount:
     transport: str = "udp"
     reg_interval: int = 240
     password_env: str = "SIP_PASS"  # which environment variable holds the password
+    answer_incoming: bool = False  # answer calls forwarded to this account's number
 
 
 @dataclass(frozen=True)
@@ -80,7 +81,7 @@ class BluetoothPhone:
 
 # Lines that can only present their own number (the gate enforces it).
 FIXED_ID_LINES = ("sip", "bluetooth", "carrier", "auto")
-LINE_KINDS = ("bluetooth", "carrier", "sip")
+LINE_KINDS = ("bluetooth", "carrier", "sip", "merge")
 # "auto" tries ready lines in this order: your phone nearby, your SIM at home, a trunk.
 AUTO_ORDER = {"bluetooth": 0, "carrier": 1, "sip": 2}
 
@@ -93,15 +94,18 @@ class Line:
     spare phone that stays next to the box with another SIM (a Tello line, say).
     A carrier line is your SIM in a card reader at home, running the carrier's
     own Wi-Fi Calling through an open-source gateway (see docs/deep-phone-bridge.md);
-    the agent reaches the gateway over SIP. A SIP line is a trunk account.
-    A line always shows its own number.
+    the agent reaches the gateway over SIP. A SIP line is a trunk account. A
+    merge line rings your phone over the SIP line named in `via`; you add the
+    other party with your phone's own "Add call" and "Merge" buttons, so they
+    see your number. A line always shows its own number.
     """
 
     name: str
-    kind: str  # "bluetooth" | "carrier" | "sip"
+    kind: str  # "bluetooth" | "carrier" | "sip" | "merge"
     number: str
     bluetooth: BluetoothPhone | None = None
     sip: SipAccount | None = None
+    via: str = ""
 
 
 @dataclass(frozen=True)
@@ -242,9 +246,18 @@ def _lines(d: dict, mobile: str, sip: SipAccount | None, bluetooth: BluetoothPho
             # domain = the home gateway, user = the SIM's IMSI (the gateway's SIP login).
             e.setdefault("password_env", "CARRIER_SIP_PASS")
             out.append(Line(name, kind, number, sip=SipAccount(caller_id=number, **e)))
+        elif kind == "merge":
+            out.append(Line(name, kind, number, via=e.pop("via", "sip")))
         else:
             out.append(Line(name, kind, number, sip=SipAccount(caller_id=number, **e)))
     names = [ln.name for ln in out]
     if len(set(names)) != len(names) or "auto" in names:
         raise ValueError(f"line names must be unique and not 'auto': {names}")
+    by_name = {ln.name: ln for ln in out}
+    for ln in out:
+        if ln.kind == "merge":
+            if ln.number != mobile:
+                raise ValueError(f"merge line {ln.name!r}: your phone places the call, so number must be {mobile}")
+            if getattr(by_name.get(ln.via), "kind", None) != "sip":
+                raise ValueError(f"merge line {ln.name!r}: via must name a sip line")
     return tuple(out)

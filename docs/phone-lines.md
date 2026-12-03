@@ -10,11 +10,41 @@ or let `auto` pick the best ready line that shows your own mobile number.
 | a spare phone (Bluetooth) | An old phone with a second SIM (a Tello line, say) that **stays next to the box** | That SIM's number | Anywhere: the spare phone never leaves home | The SIM plan, e.g. $5/mo |
 | `carrier` | **Your own SIM** in a USB card reader at home; an open-source gateway runs your carrier's Wi-Fi Calling with it ([deep-phone-bridge.md](deep-phone-bridge.md)) | Your number, from your own SIM | Anywhere, iPhone or Android owner; the agent can be in the cloud | Free (a $10–15 reader). Carrier terms risk; the number leaves your phone while the box has the SIM |
 | `sip` | A SIP trunk account (VoIP.ms, Telnyx) on the box or a cloud server | Your mobile, once verified as the account's caller ID | Anywhere, no phone needed | About $1–3/mo |
+| `merge` (forward-and-merge) | The agent rings **your** phone; you tap Add call, dial the business, tap Merge, press # | **Your number** (your phone placed the call) | Anywhere your phone has signal; any phone, no app, no root | Your plan's minutes + the SIP line ringing you |
 | a rooted Android gateway (SIP) | A spare **rooted** Android with a SIM running the open-source **gsm2sip** app; the agent reaches it over SIP | That SIM's number | Anywhere: the spare phone sits on Wi-Fi and a charger | The SIM plan |
 
 `auto` (the default) uses your own phone over Bluetooth when it is connected,
 otherwise the SIP line. Both show your mobile number, so the person you call
 sees the same number either way.
+
+## The carrier-native bridge: forwarding in, merging out
+
+This uses only features every carrier has, Tello included (call forwarding and
+merging calls), so it works with any iPhone or Android, with no app and no root.
+
+**Incoming:** set conditional forwarding once on your phone to the SIP line's
+number ("forward when busy / no answer / unreachable"), and set
+`answer_incoming = true` on that SIP line. Your phone rings first; calls you
+miss go to the agent, which answers with the fixed AI greeting and takes a
+message. On T-Mobile-network carriers like Tello the GSM codes are typically
+`**61*<number>#` (no answer), `**67*<number>#` (busy) and `**62*<number>#`
+(unreachable); check your carrier's help page. Recent iOS versions block
+Shortcuts and links from dialing these codes, so on iPhone type them in the
+Phone app once. Android automation apps can usually toggle them.
+
+**Outgoing with your number:** ask for a call with `"line": "merge"`.
+
+1. The pre-dial gate checks the business's number as for any call.
+2. The agent rings your phone and tells you the number to add.
+3. You tap **Add call**, dial it, then **Merge**.
+4. When they answer, press **#** or say "go ahead". Until then nothing you say
+   reaches the AI.
+5. The agent gives the full AI disclosure, then handles the call. You stay on
+   the line: mute yourself to just listen, or speak up to take over.
+
+Limits: your phone is busy for the length of the call and uses your minutes;
+the agent can't confirm which number you dialed (it logs the approved one);
+if nobody merges within 3 minutes it hangs up.
 
 ## Choosing a line per call
 
