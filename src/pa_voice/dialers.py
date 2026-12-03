@@ -3,6 +3,8 @@
 - "auto" (default for real calls): the owner's own phone over Bluetooth when it
   is connected, otherwise the SIP trunk. Both show the owner's mobile number.
 - "bluetooth": only the owner's phone (pa_voice.bridge), on its own SIM.
+- "carrier": your SIM's own Wi-Fi Calling, run by a home gateway (pa_voice.carrier);
+  the bot reaches the gateway over SIP.
 - "sip": the bot itself is a SIP phone, using Pipecat's native SIP transport
   (baresip), registered with a cheap SIP trunk such as VoIP.ms or Telnyx.
 - TwilioDialer (optional): Twilio places the call and streams media to /ws.
@@ -91,7 +93,7 @@ class LaunchDialer:
         self.launch = launch
         self.tasks: dict[str, asyncio.Task] = {}
         # A phone has one line: one agent call at a time.
-        self.single_line = name in ("bluetooth", "auto")
+        self.single_line = name in ("bluetooth", "carrier", "auto")
 
     def dial(self, to: str, caller_id: str, call_id: str, record: bool) -> DialResult:
         self.tasks[call_id] = asyncio.get_running_loop().create_task(self.launch(call_id))
@@ -103,7 +105,7 @@ class SipDialer(LaunchDialer):
         super().__init__("sip", launch)
 
 
-REAL = ("twilio", "sip", "bluetooth", "auto")
+REAL = ("twilio", "sip", "bluetooth", "carrier", "auto")
 
 
 def make_dialer(kind: str, launch: Callable[[str], Awaitable[None]] | None = None) -> Dialer:

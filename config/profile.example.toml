@@ -33,6 +33,19 @@ caller_id = "+14155550100"        # your mobile, verified as the sub-account's c
 transport = "udp"                 # "tls" if your trunk supports it
 reg_interval = 240                # 0 = trunk mode (IP-authenticated, no REGISTER)
 
+# Your real number from anywhere, no phone needed: your SIM sits in a USB card
+# reader at home, and an open-source gateway runs your carrier's own Wi-Fi
+# Calling with it. The agent reaches the gateway over SIP. Read
+# docs/deep-phone-bridge.md first: it moves your number off your phone while on,
+# and your carrier's terms may not allow it.
+# [[lines]]
+# name = "carrier"
+# kind = "carrier"
+# number = "+14155550100"         # the SIM's number; must be in [caller_id] verified
+# domain = "192.168.1.20:5060"    # the gateway box on your home network (or over WireGuard)
+# user = "310260123456789"        # the SIM's IMSI: the gateway's SIP login (pa-voice carrier-check shows it)
+# Password: CARRIER_SIP_PASS in .env
+
 # One locked voice. Read once at call start; the guards drop any mid-call change.
 # Default: Pocket TTS, free and CPU-only, cloned from a WAV of your voice.
 [voice]
@@ -52,5 +65,6 @@ stt = "moonshine"           # free, CPU, local.     Paid option: "deepgram"
 tts = "pocket_tts"          # free, CPU, local.     Paid option: "elevenlabs"
 llm = "anthropic"           # Claude Haiku 5.5, about 0.1 cent per call minute.  Local option: "ollama"
 llm_model = "claude-haiku-5-5"
-telephony = "auto"          # "auto": your phone over Bluetooth when connected, else SIP (default)
-                            # "bluetooth" | "sip" | "twilio" | "mock" (forced unless real calls are enabled)
+telephony = "auto"          # "auto": your phone over Bluetooth when connected, else your SIM at home
+                            # (carrier line, if set up), else SIP (default)
+                            # "bluetooth" | "carrier" | "sip" | "twilio" | "mock" (forced unless real calls are enabled)
