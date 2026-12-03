@@ -4,7 +4,7 @@ POST /calls                 place a call (agent API key); runs the pre-dial gate
                             then dials on the owner's phone over Bluetooth when it is
                             connected, else over the SIP trunk ("auto"), or Twilio
 POST /approvals/{id}        owner approves a soft-blocked call (owner token)
-GET  /lines                 your lines (own phone, spare phone, SIP) and which are ready
+GET  /lines                 your lines (own phone, spare phone, carrier SIM at home, SIP) and which are ready
 GET  /calls/{id}            the call log record
 WS   /ws                    Twilio media stream for an approved call (Twilio only)
 
@@ -23,7 +23,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket
 from loguru import logger
 from pydantic import BaseModel, Field
 
-from pa_voice.config import load_policy, load_profile
+from pa_voice.config import AUTO_ORDER, load_policy, load_profile
 from pa_voice.dialers import MockDialer, make_dialer
 from pa_voice.pipeline.bot import Brief, inbound_brief
 from pa_voice.policy.gate import DialRequest
@@ -88,7 +88,7 @@ def make_sip_connection(sip):
     return SIPConnection(
         user=sip.user,
         domain=sip.domain,
-        password=os.environ["SIP_PASS"],
+        password=os.environ[sip.password_env],
         transport=sip.transport,
         reg_interval=sip.reg_interval,
         audio_codecs=("PCMU/8000/1", "PCMA/8000/1"),
@@ -140,32 +140,44 @@ class Lines:
     def allowed(self):
         """Lines this server may use, per [services] telephony."""
         t = self.service.profile.services.telephony
-        kinds = {"auto": ("bluetooth", "sip", "merge"), "bluetooth": ("bluetooth",),
-                 "sip": ("sip", "merge")}.get(t, ())
+        kinds = {"auto": ("bluetooth", "carrier", "sip", "merge"), "bluetooth": ("bluetooth",),
+                 "carrier": ("carrier",), "sip": ("sip", "merge")}.get(t, ())
         return [ln for ln in self.service.profile.lines if ln.kind in kinds]
 
+    async def ready(self, ln) -> bool:
+        if ln.kind == "bluetooth":
+            return await self.phones[ln.name].available()
+        if ln.kind == "carrier":
+            return await self.gateway_alive(ln.sip.domain)
+        return True
+
+    async def gateway_alive(self, domain: str) -> bool:
+        from pa_voice.carrier.probe import gateway_alive
+
+        host, _, port = domain.partition(":")
+        return await gateway_alive(host, int(port or 5060))
+
     async def status(self) -> list[dict]:
-        out = []
-        for ln in self.allowed():
-            ready = await self.phones[ln.name].available() if ln.kind == "bluetooth" else True
-            out.append({"name": ln.name, "kind": ln.kind, "number": ln.number, "ready": ready})
-        return out
+        return [{"name": ln.name, "kind": ln.kind, "number": ln.number, "ready": await self.ready(ln)}
+                for ln in self.allowed()]
 
     async def pick(self, name: str | None, number: str):
         """The named line, or for "auto" the best ready line showing `number`:
-        a phone in Bluetooth range first (free, its own SIM), then SIP."""
+        a phone in Bluetooth range first, then your SIM at home (carrier), then SIP."""
         allowed = self.allowed()
         if name and name != "auto":
             ln = next((x for x in allowed if x.name == name), None)
             if ln is None:
                 return None, f"line {name!r} is not enabled"
-            if ln.kind == "bluetooth" and not await self.phones[ln.name].available():
-                return None, f"phone line {name!r} is not connected over Bluetooth"
+            if not await self.ready(ln):
+                why = {"bluetooth": "is not connected over Bluetooth",
+                       "carrier": "is not ready: the home gateway did not answer"}.get(ln.kind, "is not ready")
+                return None, f"{ln.kind} line {name!r} {why}"
             return ln, ""
         # Never "merge" automatically: it needs you to tap Add call and Merge.
         mine = [x for x in allowed if x.number == number and x.kind != "merge"]
-        for ln in sorted(mine, key=lambda x: x.kind != "bluetooth"):
-            if ln.kind == "sip" or await self.phones[ln.name].available():
+        for ln in sorted(mine, key=lambda x: AUTO_ORDER[x.kind]):
+            if await self.ready(ln):
                 return ln, ""
         return None, f"no ready line shows {number}"
 
@@ -267,7 +279,7 @@ async def _lifespan(app: FastAPI):
     listeners = [
         asyncio.create_task(serve_sip_inbound(app.state.service, ln))
         for ln in (lines.allowed() if lines else ())
-        if ln.kind == "sip" and ln.sip.answer_incoming
+        if ln.kind in ("sip", "carrier") and ln.sip.answer_incoming
     ]
     for ln in lines.allowed() if lines else ():
         if ln.kind == "bluetooth" and ln.bluetooth.answer_incoming:
@@ -291,7 +303,7 @@ def create_app(service: CallService | None = None) -> FastAPI:
         )
         lines = Lines(service)
         launch = None
-        if profile.services.telephony in ("auto", "bluetooth", "sip"):
+        if profile.services.telephony in ("auto", "bluetooth", "carrier", "sip"):
             launch = lambda cid: run_line_call(service, lines, cid)
         service.dialer = make_dialer(profile.services.telephony, launch=launch)
         service.line = lines

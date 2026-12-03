@@ -8,6 +8,7 @@ or let `auto` pick the best ready line that shows your own mobile number.
 |---|---|---|---|---|
 | `phone` (Bluetooth) | Your own iPhone or Android, paired with the agent's always-on box like a car kit | Your number, from your own SIM | While your phone is within Bluetooth range of the box (about 10 m) | Free |
 | a spare phone (Bluetooth) | An old phone with a second SIM (a Tello line, say) that **stays next to the box** | That SIM's number | Anywhere: the spare phone never leaves home | The SIM plan, e.g. $5/mo |
+| `carrier` | **Your own SIM** in a USB card reader at home; an open-source gateway runs your carrier's Wi-Fi Calling with it ([deep-phone-bridge.md](deep-phone-bridge.md)) | Your number, from your own SIM | Anywhere, iPhone or Android owner; the agent can be in the cloud | Free (a $10–15 reader). Carrier terms risk; the number leaves your phone while the box has the SIM |
 | `sip` | A SIP trunk account (VoIP.ms, Telnyx) on the box or a cloud server | Your mobile, once verified as the account's caller ID | Anywhere, no phone needed | About $1–3/mo |
 | `merge` (forward-and-merge) | The agent rings **your** phone; you tap Add call, dial the business, tap Merge, press # | **Your number** (your phone placed the call) | Anywhere your phone has signal; any phone, no app, no root | Your plan's minutes + the SIP line ringing you |
 | a rooted Android gateway (SIP) | A spare **rooted** Android with a SIM running the open-source **gsm2sip** app; the agent reaches it over SIP | That SIM's number | Anywhere: the spare phone sits on Wi-Fi and a charger | The SIM plan |
@@ -86,8 +87,9 @@ forwarding ("forward when busy / no answer / unreachable") to the trunk's
 number. Your SIM, texts and bank codes stay on your phone.
 
 **Tello and similar prepaid carriers do not give you SIP access** to your
-number. Their Wi-Fi calling works only inside a phone that holds the SIM, so a
-carrier line can't be used "from the cloud" directly. The two ways to put a
+number. Their Wi-Fi Calling can, however, be run outside a phone by open-source
+software with the SIM in a card reader: that is the `carrier` line, explained
+with its risks in [deep-phone-bridge.md](deep-phone-bridge.md). The two ways to put a
 SIM's number in the cloud are a spare phone next to the box (Bluetooth) or a
 rooted Android gateway (gsm2sip). Carrier business products that do this
 (Verizon One Talk, T-Mobile DIGITS for business) are paid business plans.

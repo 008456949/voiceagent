@@ -58,6 +58,7 @@ class SipAccount:
     caller_id: str
     transport: str = "udp"
     reg_interval: int = 240
+    password_env: str = "SIP_PASS"  # which environment variable holds the password
     answer_incoming: bool = False  # answer calls forwarded to this account's number
 
 
@@ -79,8 +80,10 @@ class BluetoothPhone:
 
 
 # Lines that can only present their own number (the gate enforces it).
-FIXED_ID_LINES = ("sip", "bluetooth", "auto")
-LINE_KINDS = ("bluetooth", "sip", "merge")
+FIXED_ID_LINES = ("sip", "bluetooth", "carrier", "auto")
+LINE_KINDS = ("bluetooth", "carrier", "sip", "merge")
+# "auto" tries ready lines in this order: your phone nearby, your SIM at home, a trunk.
+AUTO_ORDER = {"bluetooth": 0, "carrier": 1, "sip": 2}
 
 
 @dataclass(frozen=True)
@@ -89,14 +92,16 @@ class Line:
 
     A Bluetooth line is a phone paired with the agent's box: your own phone, or a
     spare phone that stays next to the box with another SIM (a Tello line, say).
-    A SIP line is a trunk account. A merge line rings your phone over the SIP
-    line named in `via`; you add the other party with your phone's own "Add
-    call" and "Merge" buttons, so they see your number. A line always shows
-    its own number.
+    A carrier line is your SIM in a card reader at home, running the carrier's
+    own Wi-Fi Calling through an open-source gateway (see docs/deep-phone-bridge.md);
+    the agent reaches the gateway over SIP. A SIP line is a trunk account. A
+    merge line rings your phone over the SIP line named in `via`; you add the
+    other party with your phone's own "Add call" and "Merge" buttons, so they
+    see your number. A line always shows its own number.
     """
 
     name: str
-    kind: str  # "bluetooth" | "sip" | "merge"
+    kind: str  # "bluetooth" | "carrier" | "sip" | "merge"
     number: str
     bluetooth: BluetoothPhone | None = None
     sip: SipAccount | None = None
@@ -129,6 +134,10 @@ class Profile:
             return self.owner.mobile_number
         if t == "sip" and self.sip:
             return self.sip.caller_id
+        if t == "carrier":
+            ln = next((x for x in self.lines if x.kind == "carrier"), None)
+            if ln:
+                return ln.number
         return self.verified_caller_ids[0]
 
 
@@ -233,6 +242,10 @@ def _lines(d: dict, mobile: str, sip: SipAccount | None, bluetooth: BluetoothPho
             raise ValueError(f"line {name!r}: kind must be one of {LINE_KINDS}")
         if kind == "bluetooth":
             out.append(Line(name, kind, number, bluetooth=BluetoothPhone(**e)))
+        elif kind == "carrier":
+            # domain = the home gateway, user = the SIM's IMSI (the gateway's SIP login).
+            e.setdefault("password_env", "CARRIER_SIP_PASS")
+            out.append(Line(name, kind, number, sip=SipAccount(caller_id=number, **e)))
         elif kind == "merge":
             out.append(Line(name, kind, number, via=e.pop("via", "sip")))
         else:
